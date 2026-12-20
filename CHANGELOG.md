@@ -1,5 +1,13 @@
 # mizan
 
+## 0.3.7
+
+Mizan repairs saved song paths when a library moves to a new data folder.
+
+### Patch Changes
+
+- Repair cached song paths when a user moves a Mizan library.
+
 ## 0.3.6
 
 ### Patch Changes
