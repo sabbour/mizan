@@ -1,5 +1,13 @@
 # mizan
 
+## 0.3.10
+
+Mizan pins the .NET SDK used for Windows package builds.
+
+### Patch Changes
+
+- Pin .NET SDK 10.0.404 for MSIX package builds.
+
 ## 0.3.9
 
 Mizan pins a reviewed FlatBuffers version in Windows packages.
