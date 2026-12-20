@@ -1,5 +1,11 @@
 # mizan
 
+## 0.3.11
+
+### Patch Changes
+
+- Pin the .NET runtime version to 10.0.15 for MSIX builds.
+
 ## 0.3.10
 
 Mizan pins the .NET SDK used for Windows package builds.
