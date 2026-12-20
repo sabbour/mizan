@@ -39,7 +39,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "UI dependency installation failed." }
           python -m venv host\.venv
           if ($LASTEXITCODE -ne 0) { throw "Python environment creation failed." }
-          host\.venv\Scripts\python.exe -m pip install .\host pip-licenses
+          host\.venv\Scripts\python.exe -m pip install .\host pip-licenses==5.5.5
           if ($LASTEXITCODE -ne 0) { throw "Host dependency installation failed." }
           $muscriptorSource = & host\.venv\Scripts\python.exe -c "import tomllib; from pathlib import Path; print(tomllib.load(Path('host/pyproject.toml').open('rb'))['tool']['mizan']['muscriptor-inference-source'])"
           if ($LASTEXITCODE -ne 0) { throw "MuScriptor source lookup failed." }

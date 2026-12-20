@@ -1,5 +1,13 @@
 # mizan
 
+## 0.3.8
+
+Mizan pins a license-report tool version for Windows package builds.
+
+### Patch Changes
+
+- Pin `pip-licenses` to version 5.5.5 for MSIX license credits.
+
 ## 0.3.7
 
 Mizan repairs saved song paths when a library moves to a new data folder.
