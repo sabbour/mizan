@@ -11,6 +11,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "pywebview @ git+https://github.com/pointerapp/pywebview-tbd.git@a2bf0df4a4728b170cb02f1f1f698387fbaf0379",
     "numpy==2.5.3",
+    "flatbuffers==25.12.19",
     "scipy==1.18.1",
     "onnxruntime-windowsml==1.27.1.202607110137",
     "wasdk-Microsoft.Windows.AI.MachineLearning[all]==1.8.260209005",

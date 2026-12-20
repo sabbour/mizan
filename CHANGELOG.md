@@ -1,5 +1,13 @@
 # mizan
 
+## 0.3.9
+
+Mizan pins a reviewed FlatBuffers version in Windows packages.
+
+### Patch Changes
+
+- Pin FlatBuffers to the license-reviewed version in MSIX packages.
+
 ## 0.3.8
 
 Mizan pins a license-report tool version for Windows package builds.
