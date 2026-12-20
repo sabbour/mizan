@@ -1,5 +1,11 @@
 # mizan
 
+## 0.3.12
+
+### Patch Changes
+
+- Pin the .NET runtime and Windows SDK reference versions for MSIX builds.
+
 ## 0.3.11
 
 ### Patch Changes
