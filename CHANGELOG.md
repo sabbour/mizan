@@ -1,5 +1,11 @@
 # mizan
 
+## 0.3.13
+
+### Patch Changes
+
+- Pin the .NET runtime version for the self-contained MSIX.
+
 ## 0.3.12
 
 ### Patch Changes

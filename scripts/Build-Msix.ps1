@@ -120,9 +120,7 @@ finally {
 }
 
 Invoke-Checked {
-    dotnet publish $project -c Release -r "win-$Architecture" --self-contained true `
-        -p:RuntimeFrameworkVersion=10.0.15 -p:WindowsSdkPackageVersion=10.0.26100.87 `
-        -p:Version=$Version -o $publish
+    dotnet publish $project -c Release -r "win-$Architecture" --self-contained true -p:Version=$Version -o $publish
 } "The WinUI shell publish failed."
 Assert-DotNetRuntimeVersion `
     -AssetsPath (Join-Path (Split-Path -Parent $project) "obj\project.assets.json") `
