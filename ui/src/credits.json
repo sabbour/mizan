@@ -178,7 +178,7 @@
   },
   {
     "name": "anyio",
-    "version": "4.15.1",
+    "version": "4.16.0",
     "license": "MIT",
     "author": "Copyright (c) 2018 Alex Gr\u00f6nholm",
     "url": "https://anyio.readthedocs.io/en/stable/versionhistory.html",
@@ -202,10 +202,26 @@
   },
   {
     "name": "azure-identity",
-    "version": "1.25.3",
+    "version": "1.27.0",
     "license": "MIT",
     "author": "Copyright (c) Microsoft Corporation.",
     "url": "https://github.com/Azure/azure-sdk-for-python",
+    "group": "Host/engine libraries"
+  },
+  {
+    "name": "boto3",
+    "version": "1.40.27",
+    "license": "Apache-2.0",
+    "author": "copyright notice that is included in or attached to the work",
+    "url": "https://github.com/boto/boto3",
+    "group": "Host/engine libraries"
+  },
+  {
+    "name": "botocore",
+    "version": "1.40.76",
+    "license": "Apache-2.0",
+    "author": "copyright notice that is included in or attached to the work",
+    "url": "https://github.com/boto/botocore",
     "group": "Host/engine libraries"
   },
   {
@@ -217,8 +233,16 @@
     "group": "Host/engine libraries"
   },
   {
+    "name": "cachetools",
+    "version": "6.2.6",
+    "license": "MIT",
+    "author": "Copyright (c) 2014-2026 Thomas Kemmer",
+    "url": "https://github.com/tkem/cachetools/",
+    "group": "Host/engine libraries"
+  },
+  {
     "name": "certifi",
-    "version": "2026.7.22",
+    "version": "2026.10.23",
     "license": "Mozilla Public License 2.0 (MPL 2.0)",
     "author": "Project contributors",
     "url": "https://github.com/certifi/python-certifi",
@@ -234,7 +258,7 @@
   },
   {
     "name": "charset-normalizer",
-    "version": "3.5.1",
+    "version": "3.5.2",
     "license": "MIT",
     "author": "Copyright (c) 2025 TAHRI Ahmed R.",
     "url": "https://github.com/jawah/charset_normalizer/blob/master/CHANGELOG.md",
@@ -242,7 +266,7 @@
   },
   {
     "name": "click",
-    "version": "8.5.0",
+    "version": "8.5.1",
     "license": "BSD-3-Clause",
     "author": "Copyright 2014 Pallets",
     "url": "https://github.com/pallets/click/",
@@ -282,10 +306,10 @@
   },
   {
     "name": "filelock",
-    "version": "4.0.1",
+    "version": "4.2.12",
     "license": "MIT",
     "author": "Copyright (c) 2025 Bern\u00e1t G\u00e1bor and contributors",
-    "url": "https://github.com/tox-dev/py-filelock",
+    "url": "https://github.com/tox-dev/filelock",
     "group": "Host/engine libraries"
   },
   {
@@ -305,11 +329,27 @@
     "group": "Host/engine libraries"
   },
   {
+    "name": "google-auth",
+    "version": "2.41.1",
+    "license": "Apache-2.0",
+    "author": "copyright notice that is included in or attached to the work",
+    "url": "https://github.com/googleapis/google-auth-library-python",
+    "group": "Host/engine libraries"
+  },
+  {
     "name": "h11",
     "version": "0.16.0",
     "license": "MIT",
     "author": "Copyright (c) 2016 Nathaniel J. Smith <njs@pobox.com> and other contributors",
     "url": "https://github.com/python-hyper/h11",
+    "group": "Host/engine libraries"
+  },
+  {
+    "name": "hf-xet",
+    "version": "1.8.0",
+    "license": "Apache-2.0",
+    "author": "copyright notice that is included in or attached to the work",
+    "url": "https://github.com/huggingface/xet-core",
     "group": "Host/engine libraries"
   },
   {
@@ -361,8 +401,16 @@
     "group": "Host/engine libraries"
   },
   {
+    "name": "jmespath",
+    "version": "1.1.0",
+    "license": "MIT",
+    "author": "Copyright (c) 2013 Amazon.com, Inc. or its affiliates.  All Rights Reserved",
+    "url": "https://github.com/jmespath/jmespath.py",
+    "group": "Host/engine libraries"
+  },
+  {
     "name": "MarkupSafe",
-    "version": "3.0.3",
+    "version": "3.0.4",
     "license": "BSD-3-Clause",
     "author": "Copyright 2010 Pallets",
     "url": "https://github.com/pallets/markupsafe/",
@@ -410,9 +458,9 @@
   },
   {
     "name": "networkx",
-    "version": "3.6.1",
+    "version": "3.7",
     "license": "BSD-3-Clause",
-    "author": "Copyright (c) 2004-2025, NetworkX Developers",
+    "author": "Copyright (c) 2004-2026, NetworkX Developers",
     "url": "https://networkx.org/",
     "group": "Host/engine libraries"
   },
@@ -451,30 +499,54 @@
   {
     "name": "proxy_tools",
     "version": "0.1.0",
-    "license": "MIT",
-    "author": "Copyright Jacob Tushman and contributors",
+    "license": "BSD-2-Clause",
+    "author": "Copyright (c) 2013 Armin Ronacher; Copyright (c) 2014 Jonathan Tushman",
     "url": "http://github.com/jtushman/proxy_tools",
     "group": "Host/engine libraries"
   },
   {
-    "name": "pycparser",
-    "version": "3.0",
+    "name": "pyasn1",
+    "version": "0.6.5",
+    "license": "BSD-2-Clause",
+    "author": "Copyright (c) 2005-2020, Ilya Etingof <etingof@gmail.com>",
+    "url": "https://github.com/pyasn1/pyasn1",
+    "group": "Host/engine libraries"
+  },
+  {
+    "name": "pyasn1_modules",
+    "version": "0.4.2",
     "license": "BSD-3-Clause",
-    "author": "Copyright (c) 2008-2022, Eli Bendersky",
+    "author": "Copyright (c) 2005-2020, Ilya Etingof <etingof@gmail.com>",
+    "url": "https://github.com/pyasn1/pyasn1-modules",
+    "group": "Host/engine libraries"
+  },
+  {
+    "name": "pycparser",
+    "version": "3.12",
+    "license": "BSD-3-Clause",
+    "author": "Copyright (c) 2008-2027, Eli Bendersky",
     "url": "https://github.com/eliben/pycparser",
     "group": "Host/engine libraries"
   },
   {
     "name": "PyJWT",
-    "version": "2.14.0",
+    "version": "2.15.1",
     "license": "MIT",
     "author": "Copyright (c) 2015-2022 Jos\u00e9 Padilla",
     "url": "https://github.com/jpadilla/pyjwt",
     "group": "Host/engine libraries"
   },
   {
+    "name": "python-dateutil",
+    "version": "2.9.0.post0",
+    "license": "Apache Software License; BSD License",
+    "author": "Copyright 2017- Paul Ganssle <paul@ganssle.io>",
+    "url": "https://github.com/dateutil/dateutil",
+    "group": "Host/engine libraries"
+  },
+  {
     "name": "pythonnet",
-    "version": "3.1.0",
+    "version": "3.2.1",
     "license": "MIT",
     "author": "Copyright (c) 2006-2021 the contributors of the Python.NET project",
     "url": "https://pythonnet.github.io/",
@@ -505,6 +577,22 @@
     "group": "Host/engine libraries"
   },
   {
+    "name": "rsa",
+    "version": "4.9.1",
+    "license": "Apache-2.0",
+    "author": "Copyright 2011 Sybren A. St\u00fcvel <sybren@stuvel.eu>",
+    "url": "https://stuvel.eu/rsa",
+    "group": "Host/engine libraries"
+  },
+  {
+    "name": "s3transfer",
+    "version": "0.14.0",
+    "license": "Apache-2.0",
+    "author": "copyright notice that is included in or attached to the work",
+    "url": "https://github.com/boto/s3transfer",
+    "group": "Host/engine libraries"
+  },
+  {
     "name": "safetensors",
     "version": "0.8.0",
     "license": "Apache-2.0",
@@ -518,6 +606,22 @@
     "license": "BSD-3-Clause",
     "author": "Copyright (c) 2001-2002 Enthought, Inc. 2003, SciPy Developers.",
     "url": "https://scipy.org/",
+    "group": "Host/engine libraries"
+  },
+  {
+    "name": "setuptools",
+    "version": "84.2.1",
+    "license": "MIT",
+    "author": "Project contributors",
+    "url": "https://github.com/pypa/setuptools",
+    "group": "Host/engine libraries"
+  },
+  {
+    "name": "six",
+    "version": "1.17.0",
+    "license": "MIT",
+    "author": "Copyright (c) 2010-2024 Benjamin Peterson",
+    "url": "https://github.com/benjaminp/six",
     "group": "Host/engine libraries"
   },
   {
@@ -1209,6 +1313,14 @@
     "group": "Host/engine libraries"
   },
   {
+    "name": "yt-dlp-ejs",
+    "version": "0.8.0",
+    "license": "Unlicense AND MIT AND ISC",
+    "author": "Project contributors",
+    "url": "https://github.com/yt-dlp/ejs",
+    "group": "Host/engine libraries"
+  },
+  {
     "name": "Beat This! final0 ONNX weights",
     "version": "e2c0d4376fac8141905a8312c1b327849751d59c",
     "license": "MIT",
@@ -1237,21 +1349,21 @@
   },
   {
     "name": ".NET Runtime",
-    "version": "10",
-    "license": "LicenseRef-Microsoft-.NET-Library",
-    "author": "Microsoft Corporation",
+    "version": "10.0.15",
+    "license": "MIT",
+    "author": ".NET Foundation and Contributors",
     "url": "https://github.com/dotnet/runtime",
     "group": "Tools",
-    "note": "The ARM64 runtime is bundled in the MSIX."
+    "note": "The self-contained runtime is bundled in the MSIX, including coreclr.dll."
   },
   {
-    "name": "FFmpeg",
-    "version": "9.0.2-full_build-www.gyan.dev",
-    "license": "GPL-3.0-or-later",
-    "author": "FFmpeg developers",
-    "url": "https://www.gyan.dev/ffmpeg/builds/",
+    "name": "Bundled WebView2 SDK",
+    "version": "1.0.3179.45",
+    "license": "BSD-3-Clause",
+    "author": "Microsoft Corporation",
+    "url": "https://developer.microsoft.com/microsoft-edge/webview2/",
     "group": "Tools",
-    "note": "Bundled executable; the Gyan x64 build runs under Windows ARM64 emulation. Exact configuration and upstream source reference are in licenses/tool-ffmpeg-build.txt. Public redistribution still requires corresponding source for FFmpeg and its linked libraries."
+    "note": "The bundled WebView2Loader.dll and Microsoft.Web.WebView2.Core.dll come from this SDK."
   },
   {
     "name": "Microsoft Edge WebView2 Runtime",
@@ -1263,13 +1375,22 @@
     "note": "Required by the WinUI shell and pywebview development host; supplied by the evergreen system runtime."
   },
   {
+    "name": "Node.js JavaScript runtime",
+    "version": "24.22.0",
+    "license": "MIT",
+    "author": "Copyright Node.js contributors",
+    "url": "https://nodejs.org/",
+    "group": "Tools",
+    "note": "A Windows x64/ARM64 runtime is bundled in the MSIX for yt-dlp's YouTube challenge solver."
+  },
+  {
     "name": "Python",
     "version": "3.12",
     "license": "PSF-2.0",
     "author": "Python Software Foundation",
     "url": "https://www.python.org/",
     "group": "Tools",
-    "note": "The ARM64 runtime is bundled in the MSIX."
+    "note": "The runtime matching the package architecture is bundled in the MSIX."
   },
   {
     "name": "Qualcomm QNN execution provider",
@@ -1281,26 +1402,62 @@
     "note": "Optional proprietary provider downloaded by Windows ML on supported devices; review its displayed terms before redistribution."
   },
   {
-    "name": "Windows App SDK Runtime",
-    "version": "1.8.260921001",
-    "license": "MIT",
-    "author": "Copyright (c) Microsoft Corporation",
-    "url": "https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads",
+    "name": "Windows App SDK DWrite",
+    "version": "1.8.25122902",
+    "license": "Microsoft Software License Terms",
+    "author": "Microsoft Corporation",
+    "url": "https://learn.microsoft.com/windows/apps/windows-app-sdk/",
     "group": "Tools",
-    "note": "The self-contained ARM64 runtime is bundled in the MSIX."
+    "note": "DWriteCore.dll is bundled with the self-contained Windows App SDK runtime."
   },
   {
-    "name": "Windows ML Runtime and execution provider catalog",
-    "version": "1.8.260209005",
-    "license": "MIT",
-    "author": "Copyright (c) Microsoft Corporation",
+    "name": "Windows App SDK Foundation",
+    "version": "1.8.260803002",
+    "license": "Microsoft Software License Terms",
+    "author": "Microsoft Corporation",
+    "url": "https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads",
+    "group": "Tools",
+    "note": "WindowsAppRuntime.dll is bundled with the self-contained Windows App SDK runtime."
+  },
+  {
+    "name": "Windows App SDK Runtime",
+    "version": "1.8.260921001",
+    "license": "Microsoft Software License Terms",
+    "author": "Microsoft Corporation",
+    "url": "https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads",
+    "group": "Tools",
+    "note": "The self-contained runtime matching the package architecture is bundled in the MSIX."
+  },
+  {
+    "name": "Windows App SDK Widgets",
+    "version": "1.8.251231004",
+    "license": "Microsoft Software License Terms",
+    "author": "Microsoft Corporation",
+    "url": "https://learn.microsoft.com/windows/apps/windows-app-sdk/",
+    "group": "Tools",
+    "note": "Microsoft.Windows.Widgets.dll is bundled with the self-contained Windows App SDK runtime."
+  },
+  {
+    "name": "Windows App SDK WinUI",
+    "version": "1.8.260803003",
+    "license": "Microsoft Software License Terms",
+    "author": "Microsoft Corporation",
+    "url": "https://learn.microsoft.com/windows/apps/winui/",
+    "group": "Tools",
+    "note": "Microsoft.ui.xaml.dll is bundled with the self-contained Windows App SDK runtime."
+  },
+  {
+    "name": "Windows ML Runtime",
+    "version": "1.8.2223",
+    "license": "Microsoft Software License Terms",
+    "author": "Microsoft Corporation",
     "url": "https://learn.microsoft.com/windows/ai/new-windows-ml/",
     "group": "Tools",
-    "note": "CPU and DirectML are supplied through Windows ML. Optional catalog providers can have separate terms."
+    "note": "The Microsoft.WindowsAppSDK.ML libraries are bundled with the application."
   },
   {
     "name": "yt-dlp",
-    "version": "2026.8.19",
+    "version": "2026.11.23",
     "license": "Unlicense",
     "author": "Public-domain dedication by yt-dlp contributors",
     "url": "https://github.com/yt-dlp/yt-dlp",
@@ -1351,5 +1508,14 @@
     "url": "https://github.com/sfzinstruments/SMDrums",
     "group": "Fonts & assets",
     "note": "Eight bundled acoustic-kit hits were selected and transcoded from WAV to Ogg Vorbis."
+  },
+  {
+    "name": "WebXR generic hand models",
+    "version": "f4992299601614adbfefd398dc8e281556bb7444",
+    "license": "MIT",
+    "author": "Copyright (c) 2019 Amazon",
+    "url": "https://github.com/immersive-web/webxr-input-profiles/tree/f4992299601614adbfefd398dc8e281556bb7444/packages/assets/profiles/generic-hand",
+    "group": "Fonts & assets",
+    "note": "Bundled left and right connected hand models, unchanged except filenames; posed by Mizan for the optional 3D guitar and bass view."
   }
 ]

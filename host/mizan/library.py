@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import math
+import os
 import shutil
 import sqlite3
 from contextlib import closing
@@ -10,7 +12,8 @@ from typing import Any
 from uuid import uuid4
 
 from .errors import (FolderNameExists, FolderNotFound, InvalidFolderName, InvalidPosition,
-                     ScoreTrackAmbiguous, ScoreTrackNotFound, SongNotFound)
+                     InvalidPlayability, InvalidScoreTrackInstrument, ScoreTrackAmbiguous, ScoreTrackInstrumentAmbiguous,
+                     ScoreTrackInstrumentNotEditable, ScoreTrackNotFound, SongNotFound)
 from .paths import home
 
 
@@ -342,29 +345,374 @@ class LibraryStore:
             if cursor.rowcount != 1:
                 raise SongNotFound()
 
-    def update_recording(self, song_id: str, artifacts: dict, song: dict, tempo_map: list[dict]) -> dict:
-        entry = self.get(song_id)
-        Path(entry["song_path"]).write_text(json.dumps(song, ensure_ascii=True, allow_nan=False), encoding="utf-8")
+    @staticmethod
+    def _validate_playability_summary(summary: Any, instrument: str, note_count: int) -> dict:
+        fields = ("flagged", "moved", "octaveAdjusted", "unplayable", "unplayableNotes", "warnings")
+        if not isinstance(summary, dict) or summary.get("instrument") != instrument \
+                or any(type(summary.get(field)) is not int or summary[field] < 0 for field in fields) \
+                or not isinstance(summary.get("issues"), list):
+            raise InvalidPlayability()
+        if any(summary[field] > note_count for field in fields):
+            raise InvalidPlayability()
+        for issue in summary["issues"]:
+            if not isinstance(issue, dict) or type(issue.get("beat")) not in (int, float) \
+                    or not math.isfinite(issue["beat"]) or issue["beat"] < 0 \
+                    or issue.get("kind") not in ("moved", "octave", "unplayable", "jump", "repeat") \
+                    or type(issue.get("count")) is not int or issue["count"] < 1:
+                raise InvalidPlayability()
+        return summary
+
+    @staticmethod
+    def _validate_optimized_notes(source: Any, optimized: Any, *, drum: bool = False) -> None:
+        if not isinstance(source, list) or not isinstance(optimized, list) or len(source) != len(optimized):
+            raise InvalidPlayability()
+        allowed = {"hand"} if drum else {
+            "midi", "hand", "finger", "string", "fret", "adjusted", "notPlayable",
+        }
+        for original, result in zip(source, optimized):
+            if not isinstance(original, dict) or not isinstance(result, dict):
+                raise InvalidPlayability()
+            for field in (original.keys() | result.keys()) - allowed:
+                if original.get(field) != result.get(field) or (field in original) != (field in result):
+                    raise InvalidPlayability()
+            if drum:
+                if result.get("hand") not in (None, "left", "right"):
+                    raise InvalidPlayability()
+                continue
+            midi = result.get("midi")
+            if type(midi) not in (int, float) or not math.isfinite(midi) or not 0 <= midi <= 127:
+                raise InvalidPlayability()
+            if result.get("hand") not in (None, "left", "right") \
+                    or result.get("finger") not in (None, 1, 2, 3, 4, 5) \
+                    or type(result.get("string", 1)) is not int or type(result.get("fret", 0)) is not int \
+                    or result.get("string", 1) < 1 or result.get("fret", 0) < 0:
+                raise InvalidPlayability()
+            if any(type(result.get(flag, False)) is not bool for flag in ("adjusted", "notPlayable")):
+                raise InvalidPlayability()
+
+    @staticmethod
+    def _playability_source(song: dict, key: str) -> list | None:
+        if key == "piano":
+            return song.get("piano")
+        track_id = key.removeprefix("track:") if key.startswith("track:") else key
+        if not track_id:
+            return None
+        tracks = [track for track in song.get("tracks", [])
+                  if isinstance(track, dict) and track.get("id") == track_id and track.get("group") != "creative"]
+        if len(tracks) != 1:
+            return None
+        track = tracks[0]
+        if track.get("instrument") == "piano":
+            return [note for note in song.get("piano", []) if note.get("trackId") == track_id]
+        notes = song.get("instrumentNotes", {}).get(track_id)
+        return notes if isinstance(notes, list) else None
+
+    def save_playability(self, song_id: str, result: dict) -> None:
+        if not isinstance(result, dict) or result.get("version") != "constrained-path-v5" \
+                or not isinstance(result.get("parts"), dict) \
+                or not result["parts"] and not isinstance(result.get("drums"), dict):
+            raise InvalidPlayability()
         with closing(self._connect()) as connection, connection:
-            connection.execute("""
-                UPDATE songs SET recording = 1, duration = ?, artifacts = ?, tempo_map = ?
-                WHERE id = ?
-            """, (song.get("durationSeconds"), json.dumps(artifacts),
-                  json.dumps(tempo_map), song_id))
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute("SELECT song_path FROM songs WHERE id = ?", (song_id,)).fetchone()
+            if row is None:
+                raise SongNotFound()
+            path = Path(row["song_path"])
+            try:
+                song = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise InvalidPlayability() from exc
+
+            stored_parts = {}
+            for key, part in result["parts"].items():
+                if not isinstance(key, str) or not key or not isinstance(part, dict) \
+                        or not isinstance(part.get("sourceSignature"), str) \
+                        or not isinstance(part.get("sourceNotes"), list):
+                    raise InvalidPlayability()
+                expected = self._playability_source(song, key)
+                if expected is None or part["sourceNotes"] != expected:
+                    raise InvalidPlayability()
+                self._validate_optimized_notes(expected, part.get("notes"))
+                summary = part.get("summary")
+                if not isinstance(summary, dict) or summary.get("instrument") not in ("piano", "guitar", "bass"):
+                    raise InvalidPlayability()
+                summary = self._validate_playability_summary(summary, summary["instrument"], len(expected))
+                if len(part["sourceSignature"]) > 100:
+                    raise InvalidPlayability()
+                stored_parts[key] = {
+                    "sourceSignature": part["sourceSignature"], "notes": part["notes"], "summary": summary,
+                }
+
+            drums = result.get("drums")
+            stored_drums = None
+            if drums is not None:
+                if not isinstance(drums, dict) or not isinstance(drums.get("sourceSignature"), str) \
+                        or not isinstance(drums.get("sourceHits"), list) \
+                        or not isinstance(drums.get("trackSummaries"), dict) \
+                        or drums["sourceHits"] != song.get("drums"):
+                    raise InvalidPlayability()
+                self._validate_optimized_notes(drums["sourceHits"], drums.get("hits"), drum=True)
+                if any(source.get("hand") and source.get("hand") != optimized.get("hand")
+                       for source, optimized in zip(drums["sourceHits"], drums["hits"])):
+                    raise InvalidPlayability()
+                summary = self._validate_playability_summary(
+                    drums.get("summary"), "drums", len(drums["sourceHits"]))
+                source_track_ids = {
+                    hit.get("trackId") for hit in drums["sourceHits"]
+                    if isinstance(hit.get("trackId"), str) and hit.get("trackId")
+                }
+                if set(drums["trackSummaries"]) != source_track_ids:
+                    raise InvalidPlayability()
+                track_summaries = {}
+                for track_id, track_summary in drums["trackSummaries"].items():
+                    if not isinstance(track_id, str) or not track_id:
+                        raise InvalidPlayability()
+                    count = sum(hit.get("trackId") == track_id for hit in drums["sourceHits"])
+                    track_summaries[track_id] = self._validate_playability_summary(
+                        track_summary, "drums", count)
+                if len(drums["sourceSignature"]) > 100:
+                    raise InvalidPlayability()
+                stored_drums = {
+                    "sourceSignature": drums["sourceSignature"], "hits": drums["hits"], "summary": summary,
+                    "trackSummaries": track_summaries,
+                }
+
+            song["playability"] = {
+                "version": result["version"], "parts": stored_parts,
+                **({"drums": stored_drums} if stored_drums else {}),
+            }
+            temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+            try:
+                temporary.write_text(json.dumps(song, ensure_ascii=True, allow_nan=False), encoding="utf-8")
+                os.replace(temporary, path)
+            finally:
+                temporary.unlink(missing_ok=True)
+
+    def update_recording(self, song_id: str, artifacts: dict, song: dict, tempo_map: list[dict]) -> dict:
+        with closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT song_path, artifacts FROM songs WHERE id = ?", (song_id,)).fetchone()
+            if row is None:
+                raise SongNotFound()
+            path = Path(row["song_path"])
+            try:
+                current_song = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise InvalidPlayability() from exc
+            from .alignment import apply_tempo_map
+
+            updated_song = apply_tempo_map(current_song, tempo_map)
+            if "durationSeconds" in song:
+                updated_song["durationSeconds"] = song["durationSeconds"]
+            updated_song.pop("playability", None)
+            updated_artifacts = json.loads(row["artifacts"])
+            if artifacts.get("mix") is not None:
+                updated_artifacts["mix"] = artifacts["mix"]
+            analysis = path.with_name(f"analysis-{uuid4().hex}.json")
+            try:
+                analysis.write_text(json.dumps(updated_song, ensure_ascii=True, allow_nan=False), encoding="utf-8")
+                updated_artifacts["analysis"] = str(analysis)
+                cursor = connection.execute("""
+                    UPDATE songs
+                    SET recording = 1, duration = ?, artifacts = ?, tempo_map = ?, song_path = ?
+                    WHERE id = ? AND song_path = ?
+                """, (updated_song.get("durationSeconds"), json.dumps(updated_artifacts),
+                      json.dumps(tempo_map), str(analysis), song_id, str(path)))
+                if cursor.rowcount != 1:
+                    raise SongNotFound()
+            except Exception:
+                analysis.unlink(missing_ok=True)
+                raise
         return self.get(song_id)
 
-    def delete_score_track(self, song_id: str, track_id: str) -> dict:
-        from .engine.output import export_midi, export_musicxml, exportable_track
+    def _commit_score_revision(self, song_id: str, entry: dict, path: Path, song: dict,
+                               export_song: dict, parts: list[str], position: dict | None,
+                               stale_message: str, *, preserve_position: bool = False) -> dict:
+        from .engine.output import export_midi, export_musicxml
 
+        revision = uuid4().hex
+        song.pop("playability", None)
+        analysis = path.with_name(f"analysis-{revision}.json")
+        midi = path.with_name(f"score-{revision}.mid")
+        musicxml = path.with_name(f"score-{revision}.musicxml")
+        artifacts = {**entry["artifacts"], "analysis": str(analysis),
+                     "midi": str(midi), "musicxml": str(musicxml)}
+        try:
+            analysis.write_text(json.dumps(song, ensure_ascii=True, allow_nan=False), encoding="utf-8")
+            export_midi(export_song, midi)
+            export_musicxml(export_song, musicxml)
+            with closing(self._connect()) as connection, connection:
+                if preserve_position:
+                    cursor = connection.execute("""
+                        UPDATE songs SET parts = ?, artifacts = ?, song_path = ?
+                        WHERE id = ? AND song_path = ?
+                    """, (json.dumps(parts), json.dumps(artifacts), str(analysis), song_id, str(path)))
+                else:
+                    cursor = connection.execute("""
+                        UPDATE songs SET parts = ?, position = ?, artifacts = ?, song_path = ?
+                        WHERE id = ? AND song_path = ?
+                    """, (json.dumps(parts), json.dumps(position), json.dumps(artifacts),
+                          str(analysis), song_id, str(path)))
+                if cursor.rowcount != 1:
+                    raise SongNotFound(stale_message)
+        except Exception:
+            for output in (analysis, midi, musicxml):
+                output.unlink(missing_ok=True)
+            raise
+        return self.get(song_id)
+
+    @staticmethod
+    def _score_for_export(song: dict, tracks: list[dict]) -> dict:
+        from .engine.output import exportable_track
+
+        export_song = {**song}
+        for item in tracks:
+            if item.get("group") == "detected":
+                if exportable_track(item):
+                    export_song.setdefault(item["id"], song.get("instrumentNotes", {}).get(item["id"], []))
+                continue
+            if item.get("group") == "creative":
+                if item["id"] in song:
+                    export_song[item["id"]] = song[item["id"]]
+                continue
+            if item["instrument"] == "other":
+                if exportable_track(item):
+                    export_song.setdefault(item["id"], song.get("instrumentNotes", {}).get(item["id"], []))
+                continue
+            source = song.get(item["instrument"], [])
+            export_song[item["id"]] = [event for event in source
+                                       if event.get("trackId", item["id"]) == item["id"]
+                                       or ("trackId" not in event and sum(
+                                           part["instrument"] == item["instrument"] for part in tracks
+                                           if part.get("group") != "creative") == 1)]
+        export_song["tracks"] = [item for item in tracks if item["id"] in export_song]
+        return export_song
+
+    def change_score_track_instrument(self, song_id: str, track_id: str, gm_program: int) -> dict:
+        from .engine.gm import GM_PROGRAM_NAMES, gm_program_name
+
+        if type(gm_program) is not int or not 0 <= gm_program < len(GM_PROGRAM_NAMES):
+            raise InvalidScoreTrackInstrument()
+        if not isinstance(track_id, str) or not track_id:
+            raise ScoreTrackNotFound()
+        entry = self.get(song_id)
+        path = Path(entry["song_path"])
+        song = json.loads(path.read_text(encoding="utf-8"))
+        tracks = song.get("tracks")
+        if not isinstance(tracks, list):
+            raise ScoreTrackNotFound()
+        matches = [item for item in tracks if isinstance(item, dict) and item.get("id") == track_id]
+        if len(matches) > 1:
+            raise ScoreTrackInstrumentAmbiguous()
+        track = matches[0] if matches else None
+        if track is None or track.get("group") == "creative":
+            raise ScoreTrackNotFound()
+        instrument = track.get("instrument")
+        if instrument not in ("piano", "vocals", "other"):
+            raise ScoreTrackInstrumentNotEditable()
+
+        instrument_notes = song.get("instrumentNotes")
+        if instrument_notes is None:
+            instrument_notes = {}
+        if not isinstance(instrument_notes, dict):
+            raise ScoreTrackInstrumentAmbiguous()
+        for owner_id, notes in instrument_notes.items():
+            if not isinstance(owner_id, str) or not isinstance(notes, list) or any(
+                    not isinstance(event, dict) or event.get("trackId", owner_id) != owner_id
+                    for event in notes):
+                raise ScoreTrackInstrumentAmbiguous()
+        for owner_id, notes in instrument_notes.items():
+            if owner_id != track_id and any(event.get("trackId") == track_id for event in notes):
+                raise ScoreTrackInstrumentAmbiguous()
+
+        if instrument == "other":
+            events = instrument_notes.get(track_id)
+            if not isinstance(events, list):
+                raise ScoreTrackInstrumentAmbiguous()
+            selected_events = events
+        else:
+            source_events = song.get(instrument)
+            if not isinstance(source_events, list) or any(not isinstance(event, dict) for event in source_events):
+                raise ScoreTrackInstrumentAmbiguous()
+            same_instrument = [
+                item for item in tracks
+                if isinstance(item, dict) and item.get("group") != "creative" and item.get("instrument") == instrument
+            ]
+            same_ids = [item.get("id") for item in same_instrument]
+            if (any(not isinstance(owner_id, str) or not owner_id for owner_id in same_ids) or
+                    len(same_ids) != len(set(same_ids)) or track_id in instrument_notes):
+                raise ScoreTrackInstrumentAmbiguous()
+            selected_events = []
+            remaining_events = []
+            for event in source_events:
+                owner_id = event.get("trackId")
+                if owner_id is None:
+                    if "trackId" in event or len(same_instrument) != 1:
+                        raise ScoreTrackInstrumentAmbiguous()
+                    selected_events.append(event)
+                elif owner_id == track_id:
+                    selected_events.append(event)
+                elif owner_id in same_ids:
+                    remaining_events.append(event)
+                else:
+                    raise ScoreTrackInstrumentAmbiguous()
+
+        updated_track = dict(track)
+        correction = updated_track.get("instrumentCorrection")
+        if not isinstance(correction, dict):
+            original_program = updated_track.get("gmProgram")
+            if type(original_program) is not int or not 0 <= original_program <= 127:
+                from .engine.output import detected_gm_program
+                source_instrument = updated_track.get("sourceInstrument")
+                original_program = detected_gm_program(source_instrument) if type(source_instrument) is str else None
+            correction = {
+                "detectedName": updated_track.get("name", ""),
+                "detectedInstrument": instrument,
+                "detectedGmProgram": original_program,
+                "sourceInstrument": updated_track.get("sourceInstrument"),
+            }
+        updated_track["instrumentCorrection"] = {**correction, "gmProgram": gm_program}
+        updated_track["gmProgram"] = gm_program
+        updated_track["name"] = gm_program_name(gm_program)
+        updated_track["instrument"] = "other"
+        updated_tracks = [updated_track if item is track else item for item in tracks]
+        updated_song = {
+            **song,
+            "tracks": updated_tracks,
+            "instrumentNotes": {**instrument_notes, track_id: selected_events},
+        }
+        if instrument != "other":
+            updated_song[instrument] = remaining_events
+        parts = [item["name"] for item in updated_tracks if item.get("group") != "creative"]
+        export_song = self._score_for_export(updated_song, updated_tracks)
+        return self._commit_score_revision(
+            song_id, entry, path, updated_song, export_song, parts, None,
+            "The saved score changed while changing this instrument. Reopen the song and try again.",
+            preserve_position=True,
+        )
+
+    def delete_score_track(self, song_id: str, track_id: str) -> dict:
         entry = self.get(song_id)
         if not isinstance(track_id, str):
             raise ScoreTrackNotFound()
         path = Path(entry["song_path"])
         song = json.loads(path.read_text(encoding="utf-8"))
+
+        def deletable(item: dict) -> bool:
+            if item.get("group") == "creative":
+                return False
+            if item["instrument"] in ("piano", "drums", "vocals"):
+                return True
+            correction = item.get("instrumentCorrection")
+            return item["instrument"] == "other" and (
+                item.get("group") == "detected"
+                or isinstance(correction, dict)
+                and correction.get("detectedInstrument") in ("piano", "vocals")
+            )
+
         track = next((item for item in song["tracks"]
-                      if item["id"] == track_id and item.get("group") != "creative"
-                      and (item["instrument"] in ("piano", "drums", "vocals")
-                           or item["instrument"] == "other" and item.get("group") == "detected")), None)
+                      if item["id"] == track_id and deletable(item)), None)
         if track is None:
             raise ScoreTrackNotFound()
         instrument = track["instrument"]
@@ -399,46 +747,11 @@ class LibraryStore:
                         "solo": [value for value in position["solo"] if value != track_id]}
 
         # Exports contain only the remaining score; imported originals and recording stems stay untouched.
-        export_song = {**song}
-        for item in remaining:
-            if item.get("group") == "detected":
-                if exportable_track(item):
-                    export_song[item["id"]] = song.get("instrumentNotes", {}).get(item["id"], [])
-                continue
-            if item.get("group") == "creative":
-                if item["id"] in song:
-                    export_song[item["id"]] = song[item["id"]]
-                continue
-            source = song.get(item["instrument"], [])
-            export_song[item["id"]] = [event for event in source
-                                       if event.get("trackId", item["id"]) == item["id"]
-                                       or ("trackId" not in event and sum(
-                                           part["instrument"] == item["instrument"] for part in remaining
-                                           if part.get("group") != "creative") == 1)]
-        export_song["tracks"] = [item for item in remaining if item["id"] in export_song]
-        revision = uuid4().hex
-        analysis = path.with_name(f"analysis-{revision}.json")
-        midi = path.with_name(f"score-{revision}.mid")
-        musicxml = path.with_name(f"score-{revision}.musicxml")
-        artifacts = {**entry["artifacts"], "analysis": str(analysis),
-                     "midi": str(midi), "musicxml": str(musicxml)}
-        try:
-            analysis.write_text(json.dumps(song, ensure_ascii=True, allow_nan=False), encoding="utf-8")
-            export_midi(export_song, midi)
-            export_musicxml(export_song, musicxml)
-            with closing(self._connect()) as connection, connection:
-                cursor = connection.execute("""
-                    UPDATE songs SET parts = ?, position = ?, artifacts = ?, song_path = ?
-                    WHERE id = ? AND song_path = ?
-                """, (json.dumps(parts), json.dumps(position), json.dumps(artifacts),
-                      str(analysis), song_id, str(path)))
-                if cursor.rowcount != 1:
-                    raise SongNotFound("The saved score changed while deleting this track. Reopen the song and try again.")
-        except Exception:
-            for output in (analysis, midi, musicxml):
-                output.unlink(missing_ok=True)
-            raise
-        return self.get(song_id)
+        export_song = self._score_for_export(song, remaining)
+        return self._commit_score_revision(
+            song_id, entry, path, song, export_song, parts, position,
+            "The saved score changed while deleting this track. Reopen the song and try again.",
+        )
 
     def delete(self, song_id: str) -> None:
         entry = self.get(song_id)
@@ -457,7 +770,11 @@ def _rights(entry: dict) -> dict:
         rights = json.loads(Path(path).read_text(encoding="utf-8")) if path else {}
     except (OSError, ValueError):
         rights = {}
-    return {"license": rights.get("license"), "attribution": rights.get("attribution")}
+    return {
+        "license": rights.get("license"),
+        "attribution": rights.get("attribution"),
+        "provider": rights.get("provider"),
+    }
 
 
 def public_entry(entry: dict, pipeline_version: str) -> dict:

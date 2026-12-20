@@ -46,9 +46,39 @@ class DownloadFailed(MizanError):
     message = "The video could not be downloaded."
 
 
+class YoutubeExtractionFailed(DownloadFailed):
+    code = "youtube_extraction_failed"
+    message = "YouTube could not provide a downloadable audio format. Update Mizan and try again."
+
+
+class YoutubeInspectionTimedOut(DownloadFailed):
+    code = "youtube_inspection_timeout"
+    message = "Reading YouTube video details timed out. Check your connection and retry the analysis."
+
+
+class YoutubeSignInRequired(DownloadFailed):
+    code = "youtube_sign_in_required"
+    message = "YouTube requires sign-in to continue."
+
+
+class InvalidYoutubeCookies(MizanError):
+    code = "invalid_youtube_cookies"
+    message = "Choose a valid Netscape cookies.txt file containing youtube.com cookies."
+
+
 class UnsupportedMedia(MizanError):
     code = "unsupported_media"
     message = "This video's media format is not supported."
+
+
+class FFmpegUnavailable(MizanError):
+    code = "ffmpeg_unavailable"
+    message = "FFmpeg is not available. Install it or choose its executable in Song analysis settings."
+
+
+class FFmpegProbeTimedOut(FFmpegUnavailable):
+    code = "ffmpeg_validation_timeout"
+    message = "FFmpeg validation timed out. Retry with the selected executable."
 
 
 class ModelFailed(MizanError):
@@ -106,6 +136,21 @@ class ScoreTrackAmbiguous(MizanError):
     message = "This older score does not identify which notes belong to this track. Re-import the score to delete this part."
 
 
+class ScoreTrackInstrumentNotEditable(MizanError):
+    code = "score_track_instrument_not_editable"
+    message = "Only saved transcribed pitched tracks can have their instrument changed. Drum and generated tracks cannot be converted."
+
+
+class InvalidScoreTrackInstrument(MizanError):
+    code = "invalid_score_track_instrument"
+    message = "Choose a supported pitched instrument."
+
+
+class ScoreTrackInstrumentAmbiguous(MizanError):
+    code = "score_track_instrument_ambiguous"
+    message = "This older score does not identify which notes belong to this track, so its instrument cannot be changed safely."
+
+
 class FolderNotFound(MizanError):
     code = "folder_not_found"
     message = "This folder could not be found."
@@ -129,6 +174,11 @@ class InvalidFile(MizanError):
 class InvalidPosition(MizanError):
     code = "invalid_position"
     message = "The saved practice position is invalid."
+
+
+class InvalidPlayability(MizanError):
+    code = "invalid_playability"
+    message = "The playable score is invalid or the transcription changed. Reopen the song and try again."
 
 
 class InvalidTiming(MizanError):

@@ -1,4 +1,4 @@
-"""Build a relocatable Python runtime from the active Mizan ARM64 environment."""
+"""Build a relocatable Python runtime from the active Mizan ARM64 or x64 environment."""
 
 from __future__ import annotations
 
@@ -33,12 +33,21 @@ def pinned_source(requirement: Requirement, distribution: metadata.Distribution)
 
 def production_distributions() -> list[metadata.Distribution]:
     project = project_config()["project"]
+    environment = default_environment()
+    # Windows can report the host CPU instead of the Python wheel architecture.
+    machine = {"win-arm64": "ARM64", "win-amd64": "AMD64"}.get(sysconfig_platform())
+    if machine:
+        environment["platform_machine"] = machine
     installed = {
         canonicalize_name(dist.metadata["Name"]): dist
         for dist in metadata.distributions()
         if dist.metadata.get("Name")
     }
-    todo = [Requirement(raw) for raw in project["dependencies"]]
+    todo = [
+        requirement
+        for requirement in map(Requirement, project["dependencies"])
+        if not requirement.marker or requirement.marker.evaluate(environment)
+    ]
     selected: dict[str, metadata.Distribution] = {}
     extras: dict[str, set[str]] = {}
     while todo:
@@ -66,7 +75,7 @@ def production_distributions() -> list[metadata.Distribution]:
         for raw in distribution.requires or []:
             child = Requirement(raw)
             if child.marker and not any(
-                child.marker.evaluate(default_environment() | {"extra": extra})
+                child.marker.evaluate(environment | {"extra": extra})
                 for extra in active_extras
             ):
                 continue
@@ -128,8 +137,8 @@ def main() -> None:
     destination.mkdir(parents=True)
 
     base = Path(sys.base_prefix)
-    if "arm64" not in sysconfig_platform():
-        raise RuntimeError("The MSIX Python runtime must be built with ARM64 Python.")
+    if sysconfig_platform() not in {"win-arm64", "win-amd64"}:
+        raise RuntimeError("The MSIX Python runtime must be built with Windows ARM64 or x64 Python.")
     for name in ("python.exe", "pythonw.exe", "python3.dll", "python312.dll",
                  "vcruntime140.dll", "vcruntime140_1.dll", "LICENSE.txt"):
         source = base / name

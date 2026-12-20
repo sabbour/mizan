@@ -13,15 +13,14 @@ import os
 import re
 import shutil
 import subprocess
-import tomllib
-from importlib import metadata
 from pathlib import Path
 
-from packaging.markers import default_environment
-from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
-from mizan.engine.media import ffmpeg_path
+if __package__:
+    from .package_python import production_distributions
+else:
+    from package_python import production_distributions
 
 ROOT = Path(__file__).resolve().parents[1]
 LICENSES = ROOT / "licenses"
@@ -40,13 +39,29 @@ OVERRIDES = {
     "pywebview": "BSD-3-Clause",
     "scipy": "BSD-3-Clause",
 }
+# These corrections are verified against immutable upstream revisions and only
+# apply to the package versions installed in the reviewed release:
+# flatbuffers 25.12.19: https://github.com/google/flatbuffers/blob/7e163021e59cca4f8e1e35a7c828b5c6b7915953/LICENSE
+# proxy-tools 0.1.0: https://github.com/jtushman/proxy_tools/blob/db43f1e35d4f90a65c5a4d56d9e9af88212ec6e6/LICENSE.txt
+VERIFIED_PYTHON_LICENSES = {
+    "flatbuffers": {
+        "version": "25.12.19",
+        "license": "Apache-2.0",
+        "fallback_text": "scripts/licenses/apache-2.0.txt",
+    },
+    "proxy-tools": {
+        "version": "0.1.0",
+        "license": "BSD-2-Clause",
+        "text": "scripts/licenses/proxy-tools.txt",
+        "author": "Copyright (c) 2013 Armin Ronacher; Copyright (c) 2014 Jonathan Tushman",
+    },
+}
 HOLDERS = {
     "cffi": "Copyright Armin Rigo and contributors",
     "flatbuffers": "Copyright Google LLC",
     "lie": "Copyright Calvin Metcalf and contributors",
     "packaging": "Python Packaging Authority and contributors",
     "process-nextick-args": "Copyright Calvin Metcalf and contributors",
-    "proxy-tools": "Copyright Jacob Tushman and contributors",
     "typing-extensions": "Python Software Foundation and contributors",
     "yt-dlp": "Public-domain dedication by yt-dlp contributors",
 }
@@ -75,65 +90,18 @@ def save_license(name: str, text: str) -> str:
     return (Path("licenses") / filename).as_posix()
 
 
-def ffmpeg_credit() -> dict[str, str]:
-    executable = Path(ffmpeg_path())
-    version = run(str(executable), "-version")
-    terms = run(str(executable), "-L")
-    if "--enable-nonfree" in version:
-        raise RuntimeError("The selected FFmpeg build is non-redistributable.")
-    gpl = "--enable-gpl" in version
-    version3 = "--enable-version3" in version
-    license_id = ("GPL-3.0-or-later" if version3 else "GPL-2.0-or-later") if gpl else (
-        "LGPL-3.0-or-later" if version3 else "LGPL-2.1-or-later")
-    distribution = executable.parent.parent
-    license_file = distribution / "LICENSE"
-    if not license_file.is_file():
-        raise RuntimeError(f"FFmpeg license text is missing: {license_file}")
-    readme = distribution / "README.txt"
-    provenance = readme.read_text(encoding="utf-8") if readme.is_file() else ""
-    save_license("tool-ffmpeg-build", version + "\n" + terms + "\n" + provenance)
-    return {
-        "name": "FFmpeg",
-        "version": version.splitlines()[0].split(" Copyright", 1)[0].removeprefix("ffmpeg version "),
-        "license": license_id,
-        "author": "FFmpeg developers",
-        "url": "https://www.gyan.dev/ffmpeg/builds/",
-        "group": "Tools",
-        "note": "Bundled executable; the Gyan x64 build runs under Windows ARM64 emulation. "
-                "Exact configuration and upstream source reference are in licenses/tool-ffmpeg-build.txt. "
-                "Public redistribution still requires corresponding source for FFmpeg and its linked libraries.",
-        "_license": save_license("tool-ffmpeg", license_file.read_text(encoding="utf-8")),
-    }
+def copy_vendor_material(name: str) -> str:
+    source = ROOT / "scripts" / "licenses" / "vendor" / name
+    destination = OUTPUT_LICENSES / name
+    destination.write_bytes(source.read_bytes())
+    return (Path("licenses") / name).as_posix()
 
 
 def production_python_names() -> set[str]:
-    project = tomllib.loads((ROOT / "host" / "pyproject.toml").read_text(encoding="utf-8"))["project"]
-    installed = {
-        canonicalize_name(dist.metadata["Name"]): dist
-        for dist in metadata.distributions()
-        if dist.metadata.get("Name")
-    }
-    todo = [Requirement(raw) for raw in project["dependencies"]]
-    extras: dict[str, set[str]] = {}
-    while todo:
-        requirement = todo.pop()
-        name = canonicalize_name(requirement.name)
-        requested = set(requirement.extras)
-        if name in extras and requested <= extras[name]:
-            continue
-        extras.setdefault(name, set()).update(requested)
-        dist = installed.get(name)
-        if not dist:
-            raise RuntimeError(f"Production dependency is not installed: {requirement.name}")
-        active_extras = extras[name] or {""}
-        for raw in dist.requires or []:
-            child = Requirement(raw)
-            if child.marker and not any(
-                child.marker.evaluate(default_environment() | {"extra": extra}) for extra in active_extras
-            ):
-                continue
-            todo.append(child)
-    return set(extras) | {"muscriptor"}
+    return {
+        canonicalize_name(dist.metadata["Name"])
+        for dist in production_distributions()
+    } | {"muscriptor"}
 
 
 def npm_credits() -> list[dict[str, str]]:
@@ -174,7 +142,7 @@ def npm_credits() -> list[dict[str, str]]:
 def python_credits() -> list[dict[str, str]]:
     try:
         raw = json.loads(run(str(Path(os.sys.executable)), "-m", "piplicenses", "--format=json",
-                             "--with-urls", "--with-license-file"))
+                             "--with-urls", "--with-license-file", "--with-system"))
     except (subprocess.CalledProcessError, json.JSONDecodeError) as error:
         raise RuntimeError("Install pip-licenses in host\\.venv, then rerun this script.") from error
     wanted = production_python_names()
@@ -186,20 +154,37 @@ def python_credits() -> list[dict[str, str]]:
         canonical = canonicalize_name(package["Name"])
         if canonical not in wanted:
             continue
-        license_id = OVERRIDES.get(canonical, SPDX.get(package["License"], package["License"]))
-        text = package.get("LicenseText", "")
-        if not text or text == "UNKNOWN":
+        verified = VERIFIED_PYTHON_LICENSES.get(canonical)
+        if verified and package["Version"] != verified["version"]:
+            raise RuntimeError(
+                f"Verified license correction for {canonical} applies only to version "
+                f"{verified['version']}; found {package['Version']}."
+            )
+        license_id = (
+            verified["license"]
+            if verified
+            else OVERRIDES.get(canonical, SPDX.get(package["License"], package["License"]))
+        )
+        text = package.get("LicenseText") or ""
+        if verified and "text" in verified:
+            text = (ROOT / verified["text"]).read_text(encoding="utf-8")
+        elif verified and (not text.strip() or text.strip().upper() == "UNKNOWN"):
+            text = (ROOT / verified["fallback_text"]).read_text(encoding="utf-8")
+        if not text.strip() or text.strip().upper() == "UNKNOWN":
             if license_id == "MIT" and (canonical.startswith("winrt-") or canonical.startswith("wasdk-")):
                 text = windows_mit
             else:
                 text = f"No license file was exposed by the installed distribution.\nDeclared license: {license_id}\n"
+        author = verified.get("author") if verified else None
+        if not author:
+            author = HOLDERS.get(canonical, holder(text, package.get("Author", "")))
         group = "Tools" if canonical == "yt-dlp" else "Host/engine libraries"
         credits.append(
             {
                 "name": package["Name"],
                 "version": package["Version"],
                 "license": license_id,
-                "author": HOLDERS.get(canonical, holder(text, package.get("Author", ""))),
+                "author": author,
                 "url": package.get("URL", ""),
                 "group": group,
                 "note": "Invoked as an external process for permitted media access." if canonical == "yt-dlp" else "",
@@ -336,7 +321,10 @@ https://zenodo.org/record/5578807#.YnRm5vPMKDU
         "or another license on the authors' behalf.\n",
     )
     save_license("samples-fluidr3-gm", fluidr3_license)
-    windows_mit = (OUTPUT_LICENSES / "host-onnxruntime-windowsml.txt").read_text(encoding="utf-8")
+    save_license(
+        "asset-webxr-generic-hands",
+        (ROOT / "scripts" / "licenses" / "webxr-generic-hands.txt").read_text(encoding="utf-8"),
+    )
     return [
         {
             "name": "Spotify Basic Pitch ICASSP 2022 weights",
@@ -368,7 +356,6 @@ https://zenodo.org/record/5578807#.YnRm5vPMKDU
             "note": "Beat/downbeat model and frontend constants; not bundled. Downloaded on first use and checksum verified.",
             "_license": "licenses/model-beat-this.txt",
         },
-        ffmpeg_credit(),
         {
             "name": "Python",
             "version": "3.12",
@@ -376,44 +363,119 @@ https://zenodo.org/record/5578807#.YnRm5vPMKDU
             "author": "Python Software Foundation",
             "url": "https://www.python.org/",
             "group": "Tools",
-            "note": "The ARM64 runtime is bundled in the MSIX.",
+            "note": "The runtime matching the package architecture is bundled in the MSIX.",
             "_license": save_license(
                 "tool-python",
                 (Path(os.sys.base_prefix) / "LICENSE.txt").read_text(encoding="utf-8"),
             ),
         },
         {
+            "name": "Node.js JavaScript runtime",
+            "version": "24.22.0",
+            "license": "MIT",
+            "author": "Copyright Node.js contributors",
+            "url": "https://nodejs.org/",
+            "group": "Tools",
+            "note": "A Windows x64/ARM64 runtime is bundled in the MSIX for yt-dlp's YouTube challenge solver.",
+            "_license": save_license(
+                "tool-nodejs-runtime",
+                (ROOT / "scripts" / "licenses" / "nodejs-runtime.txt").read_text(encoding="utf-8"),
+            ),
+        },
+        {
             "name": ".NET Runtime",
-            "version": "10",
-            "license": "LicenseRef-Microsoft-.NET-Library",
-            "author": "Microsoft Corporation",
+            "version": "10.0.15",
+            "license": "MIT",
+            "author": ".NET Foundation and Contributors",
             "url": "https://github.com/dotnet/runtime",
             "group": "Tools",
-            "note": "The ARM64 runtime is bundled in the MSIX.",
-            "_license": save_license(
-                "tool-dotnet-runtime",
-                (Path(os.environ["ProgramFiles"]) / "dotnet" / "LICENSE.txt").read_text(encoding="utf-8"),
+            "note": "The self-contained runtime is bundled in the MSIX, including coreclr.dll.",
+            "_license": copy_vendor_material("dotnet-runtime-10.0.15-LICENSE.TXT"),
+            "_notice": copy_vendor_material(
+                "dotnet-runtime-10.0.15-THIRD-PARTY-NOTICES.TXT"
             ),
         },
         {
             "name": "Windows App SDK Runtime",
             "version": "1.8.260921001",
-            "license": "MIT",
-            "author": "Copyright (c) Microsoft Corporation",
+            "license": "Microsoft Software License Terms",
+            "author": "Microsoft Corporation",
             "url": "https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads",
             "group": "Tools",
-            "note": "The self-contained ARM64 runtime is bundled in the MSIX.",
-            "_license": save_license("tool-windows-app-sdk", windows_mit),
+            "note": "The self-contained runtime matching the package architecture is bundled in the MSIX.",
+            "_license": copy_vendor_material("windows-app-sdk-1.8.260921001-license.txt"),
+            "_notice": copy_vendor_material("windows-app-sdk-1.8.260921001-NOTICE.txt"),
         },
         {
-            "name": "Windows ML Runtime and execution provider catalog",
-            "version": "1.8.260209005",
-            "license": "MIT",
-            "author": "Copyright (c) Microsoft Corporation",
+            "name": "Windows App SDK Foundation",
+            "version": "1.8.260803002",
+            "license": "Microsoft Software License Terms",
+            "author": "Microsoft Corporation",
+            "url": "https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads",
+            "group": "Tools",
+            "note": "WindowsAppRuntime.dll is bundled with the self-contained Windows App SDK runtime.",
+            "_license": copy_vendor_material(
+                "windows-app-sdk-foundation-1.8.260803002-license.txt"
+            ),
+        },
+        {
+            "name": "Windows App SDK WinUI",
+            "version": "1.8.260803003",
+            "license": "Microsoft Software License Terms",
+            "author": "Microsoft Corporation",
+            "url": "https://learn.microsoft.com/windows/apps/winui/",
+            "group": "Tools",
+            "note": "Microsoft.ui.xaml.dll is bundled with the self-contained Windows App SDK runtime.",
+            "_license": copy_vendor_material("windows-app-sdk-winui-1.8.260803003-license.txt"),
+            "_notice": copy_vendor_material("windows-app-sdk-winui-1.8.260803003-NOTICE.txt"),
+        },
+        {
+            "name": "Windows App SDK DWrite",
+            "version": "1.8.25122902",
+            "license": "Microsoft Software License Terms",
+            "author": "Microsoft Corporation",
+            "url": "https://learn.microsoft.com/windows/apps/windows-app-sdk/",
+            "group": "Tools",
+            "note": "DWriteCore.dll is bundled with the self-contained Windows App SDK runtime.",
+            "_license": copy_vendor_material(
+                "windows-app-sdk-dwrite-1.8.25122902-license.txt"
+            ),
+        },
+        {
+            "name": "Windows App SDK Widgets",
+            "version": "1.8.251231004",
+            "license": "Microsoft Software License Terms",
+            "author": "Microsoft Corporation",
+            "url": "https://learn.microsoft.com/windows/apps/windows-app-sdk/",
+            "group": "Tools",
+            "note": "Microsoft.Windows.Widgets.dll is bundled with the self-contained Windows App SDK runtime.",
+            "_license": copy_vendor_material(
+                "windows-app-sdk-widgets-1.8.251231004-license.txt"
+            ),
+        },
+        {
+            "name": "Windows ML Runtime",
+            "version": "1.8.2223",
+            "license": "Microsoft Software License Terms",
+            "author": "Microsoft Corporation",
             "url": "https://learn.microsoft.com/windows/ai/new-windows-ml/",
             "group": "Tools",
-            "note": "CPU and DirectML are supplied through Windows ML. Optional catalog providers can have separate terms.",
-            "_license": "licenses/tool-windows-app-sdk.txt",
+            "note": "The Microsoft.WindowsAppSDK.ML libraries are bundled with the application.",
+            "_license": copy_vendor_material("windows-app-sdk-ml-1.8.2223-license.txt"),
+            "_notice": copy_vendor_material(
+                "windows-app-sdk-ml-1.8.2223-ThirdPartyNotices.txt"
+            ),
+        },
+        {
+            "name": "Bundled WebView2 SDK",
+            "version": "1.0.3179.45",
+            "license": "BSD-3-Clause",
+            "author": "Microsoft Corporation",
+            "url": "https://developer.microsoft.com/microsoft-edge/webview2/",
+            "group": "Tools",
+            "note": "The bundled WebView2Loader.dll and Microsoft.Web.WebView2.Core.dll come from this SDK.",
+            "_license": copy_vendor_material("webview2-sdk-1.0.3179.45-LICENSE.txt"),
+            "_notice": copy_vendor_material("webview2-sdk-1.0.3179.45-NOTICE.txt"),
         },
         {
             "name": "Qualcomm QNN execution provider",
@@ -464,6 +526,16 @@ https://zenodo.org/record/5578807#.YnRm5vPMKDU
             "_license": "licenses/samples-sm-drums.txt",
         },
         {
+            "name": "WebXR generic hand models",
+            "version": "f4992299601614adbfefd398dc8e281556bb7444",
+            "license": "MIT",
+            "author": "Copyright (c) 2019 Amazon",
+            "url": "https://github.com/immersive-web/webxr-input-profiles/tree/f4992299601614adbfefd398dc8e281556bb7444/packages/assets/profiles/generic-hand",
+            "group": "Fonts & assets",
+            "note": "Bundled left and right connected hand models, unchanged except filenames; posed by Mizan for the optional 3D guitar and bass view.",
+            "_license": "licenses/asset-webxr-generic-hands.txt",
+        },
+        {
             "name": "FluidR3 General MIDI samples",
             "version": "044fab8e1456bfafc5776e86dfd6bb8697149aef",
             "license": "CC-BY-3.0-US",
@@ -492,6 +564,8 @@ def render_notices(credits: list[dict[str, str]]) -> str:
             license_text = item["license"]
             if path := item.get("_license"):
                 license_text = f"[{license_text}]({path})"
+            if path := item.get("_notice"):
+                license_text += f"<br>[Third-party notices]({path})"
             values = [item["name"], item["version"], license_text, item["author"], item["url"]]
             row = " | ".join(value.replace("|", "\\|").replace("\n", " ") for value in values)
             lines.append(f"| {row} |")
@@ -520,8 +594,7 @@ def render_notices(credits: list[dict[str, str]]) -> str:
         "- Preserve the OFL-1.1 copyright and license with Archivo and the Noto Kufi outlines.",
         "- NumPy, SciPy, ONNX Runtime, and other packages carry bundled third-party notices;",
         "  their component-specific license files are retained in `licenses/`.",
-        "- Do not redistribute the detected GPL-enabled Gyan FFmpeg build as an LGPL build.",
-        "  Select a compliant build and provide matching source/build information.",
+        "- FFmpeg is a user-installed tool. Its license and linked libraries depend on the selected build.",
         "- Review Windows ML catalog-provider and WebView2 terms before shipping an installer.",
         "",
         "Mizan's own code is released under the MIT License (see `LICENSE`). The components",

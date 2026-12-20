@@ -17,6 +17,8 @@ type Anchor = { time: number; beat: number; spb: number; count: number }
 type Sample = { midi: number; soft: AudioBuffer; loud: AudioBuffer }
 type GmSample = { midi: number; buffer: AudioBuffer }
 type GmManifest = { instruments: { program: number; name: string; samples: { midi: number; url: string; silent?: boolean }[] }[] }
+type BendableNote = Pick<PianoNote, 'midi' | 'startBeat' | 'beats' | 'pitchBends'>
+type PlayablePart = { trackId: string; notes: readonly (PianoNote | MelodyNote)[] }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
@@ -98,6 +100,8 @@ export class Engine {
   private rhythmSource: Song | null = null
   private rhythmInputs: unknown[] = []
   private rhythm: number[] = []
+  private playablePart: PlayablePart | null = null
+  private songRevision = 0
 
   rate = 1
   loop: { startBar: number; endBar: number } | null = null
@@ -207,12 +211,15 @@ export class Engine {
     return this.sampleLoad
   }
 
-  private async loadGmSamples(ctx: AudioContext): Promise<void> {
+  private async loadGmSamples(ctx: AudioContext, song = this.song): Promise<void> {
     const needed = new Map<number, MelodyNote[]>()
-    for (const track of this.song.tracks) {
-      if (track.instrument !== 'other' || track.gmProgram == null ||
-          track.gmProgram < 0 || track.gmProgram > 127) continue
-      const notes = this.song.instrumentNotes?.[track.id] ?? []
+    for (const track of song.tracks) {
+      if (track.instrument === 'drums' || track.gmProgram == null) continue
+      if (!Number.isInteger(track.gmProgram) || track.gmProgram < 0 || track.gmProgram > 127)
+        throw new Error(`The instrument program for ${track.name} is invalid. Choose an instrument again.`)
+      const notes = track.instrument === 'piano'
+        ? song.piano.filter((note) => !note.trackId || note.trackId === track.id)
+        : track.instrument === 'vocals' ? song.vocals ?? [] : song.instrumentNotes?.[track.id] ?? []
       if (notes.length) needed.set(track.gmProgram, [...(needed.get(track.gmProgram) ?? []), ...notes])
     }
     if (!needed.size) return
@@ -236,7 +243,10 @@ export class Engine {
           Math.abs(item.midi - midi) < Math.abs(best.midi - midi) ? item : best)
         neededRoots.set(root.midi, root)
       }
+      const cached = this.gmSamples.get(program) ?? []
       const samples = await Promise.all([...neededRoots.values()].map(async (sample) => {
+        const existing = cached.find((item) => item.midi === sample.midi)
+        if (existing) return existing
         const response = await fetch(sample.url)
         if (!response.ok) throw new Error(`Could not load GM program ${program + 1} sample (${response.status}).`)
         const buffer = await ctx.decodeAudioData(await response.arrayBuffer())
@@ -245,7 +255,54 @@ export class Engine {
       return [program, samples] as const
     }))
     if (ctx !== this.ctx) return
-    this.gmSamples = new Map(loaded)
+    for (const [program, samples] of loaded) {
+      const merged = new Map((this.gmSamples.get(program) ?? []).map((sample) => [sample.midi, sample]))
+      for (const sample of samples) merged.set(sample.midi, sample)
+      this.gmSamples.set(program, [...merged.values()])
+    }
+  }
+
+  /** Prepare the new timbre while the old score keeps playing, then replace only synth voices. */
+  async updateSong(song: Song): Promise<void> {
+    const revision = ++this.songRevision
+    if (song === this.song) return
+    try {
+      if (this.ctx) await this.loadGmSamples(this.ctx, song)
+      if (revision !== this.songRevision) return
+      this.song = song
+      this.rescheduleSynth()
+    } catch (error) {
+      if (revision === this.songRevision)
+        this.onError?.(error instanceof Error ? error.message : 'Instrument samples could not be loaded.')
+    }
+  }
+
+  private rescheduleSynth(): void {
+    if (!this.ctx || !this.timer) return
+    const transport = this.read()
+    // The last count-in pulse may already have queued old-timbre notes in the lookahead.
+    const entrance = transport.countingIn
+      ? this.anchors.find((anchor) => !anchor.count && anchor.time > this.ctx!.currentTime) : undefined
+    if (transport.countingIn && !entrance) return
+    const beat = entrance?.beat ?? transport.beat
+    for (const node of this.nodes) {
+      try { node.stop() } catch { /* Already stopped. */ }
+    }
+    this.nodes.clear()
+    this.openHats.clear()
+    clearTimeout(this.endTimer)
+    clearTimeout(this.mediaPauseTimer)
+    this.endTimer = 0
+    this.mediaPauseTimer = 0
+    this.cursorBeat = beat
+    this.cursorTime = entrance?.time ?? this.ctx.currentTime
+    this.counting = 0
+    const previous = entrance ? this.anchors.filter((anchor) => anchor.time < entrance.time) : []
+    this.anchors.splice(0, this.anchors.length, ...previous,
+      { time: this.cursorTime, beat, spb: this.spbAt(beat), count: 0 })
+    this.resumeNotes = true
+    if (this.timer === -1) this.timer = window.setInterval(() => this.schedule(), 25)
+    this.schedule()
   }
 
   read(): Transport {
@@ -296,6 +353,7 @@ export class Engine {
   }
 
   dispose(): void {
+    this.songRevision++
     this.pause()
     this.recording?.dispose()
     this.recording = null
@@ -338,6 +396,13 @@ export class Engine {
   selectPart(id: string | null): void {
     this.selectedPart = id
     this.updateMix()
+  }
+
+  /** Play the repaired pitches for one part without changing the saved song or its recording stems. */
+  setPlayablePart(part: PlayablePart | null): void {
+    if (this.playablePart?.trackId === part?.trackId && this.playablePart?.notes === part?.notes) return
+    this.playablePart = part
+    this.rescheduleSynth()
   }
 
   refreshMix(): void {
@@ -477,6 +542,7 @@ export class Engine {
 
     const sustained = new Map(sustainedChords(song.chords).map((chord) => [chord.startBeat, chord.beats]))
     song.chords.forEach((chord, i) => {
+      if (!song.tracks.some((track) => track.instrument === 'chords' && track.group !== 'creative')) return
       if (!chord.symbol || chord.symbol === 'N.C.' || !chord.tones.length) return
       const tones = this.swaps.get(i) ?? chord.tones
       if (!tones.length) return
@@ -503,26 +569,47 @@ export class Engine {
       if (!inRange(n.startBeat) && !(resume && n.startBeat < from && end > from)) return
       const start = Math.max(n.startBeat, from)
       const duration = this.seconds(start, end)
-      if (id === 'piano') this.piano(at(start), n, duration, n.trackId ?? song.tracks.find((track) => track.instrument === 'piano')?.id ?? 'piano')
-      else this.lead(at(start), n, duration, id)
+      if (id === 'piano') {
+        const part = song.tracks.find((track) => track.id === (n.trackId ?? defaultPianoTrackId))
+        if (part?.gmProgram != null && part.gmProgram !== 0) {
+          this.gmNote(at(start), n, duration, (n.velocity ?? 0.7) * 0.6, part.id, part.gmProgram, start)
+        } else this.piano(at(start), n, duration, n.trackId ?? defaultPianoTrackId, start)
+      }
+      else this.lead(at(start), n, duration, id, start)
     }
-    for (const n of song.piano) note(n, 'piano')
+    const playableTrack = this.playablePart && song.tracks.find((track) => track.id === this.playablePart!.trackId)
+    const defaultPianoTrackId = song.tracks.find((track) => track.instrument === 'piano')?.id ?? 'piano'
+    for (const n of song.piano) {
+      const trackId = n.trackId ?? defaultPianoTrackId
+      if (playableTrack?.instrument === 'piano' && trackId === playableTrack.id) continue
+      note(n, 'piano')
+    }
+    if (playableTrack?.instrument === 'piano') {
+      for (const n of this.playablePart!.notes) note(n, 'piano')
+    }
     for (const n of song.vocals ?? []) {
       if (!inRange(n.startBeat) && !(resume && n.startBeat < from && n.startBeat + n.beats > from)) continue
       const start = Math.max(n.startBeat, from)
-      this.vocal(at(start), n, this.seconds(start, n.startBeat + n.beats), n.trackId ?? 'vocals')
+      const id = n.trackId ?? song.tracks.find((track) => track.instrument === 'vocals')?.id ?? 'vocals'
+      const part = song.tracks.find((track) => track.id === id)
+      const duration = this.seconds(start, n.startBeat + n.beats)
+      if (part?.gmProgram != null)
+        this.gmNote(at(start), n, duration, (n.velocity ?? 0.7) * 0.6, part.id, part.gmProgram, start)
+      else this.vocal(at(start), n, duration, id, start)
     }
     for (const part of song.tracks) {
       if (part.instrument !== 'other') continue
-      for (const n of song.instrumentNotes?.[part.id] ?? []) {
+      const notes = playableTrack?.instrument === 'other' && part.id === playableTrack.id
+        ? this.playablePart!.notes : song.instrumentNotes?.[part.id] ?? []
+      for (const n of notes) {
         if (!inRange(n.startBeat) && !(resume && n.startBeat < from && n.startBeat + n.beats > from)) continue
         const start = Math.max(n.startBeat, from)
         const duration = this.seconds(start, n.startBeat + n.beats)
-        if (part.id === 'instrument-organ') this.organ(at(start), n.midi, duration, (n.velocity ?? 0.7) * 0.28, part.id)
-        else if (part.gmProgram != null && part.gmProgram >= 0 && part.gmProgram <= 127) {
-          this.gmNote(at(start), n.midi, duration, (n.velocity ?? 0.7) * 0.6, part.id, part.gmProgram)
-        } else this.sampleNote(at(start), n.midi, duration,
-          (n.velocity ?? 0.7) * 0.6, this.bus(part.id), 0.018, 0.7, true)
+        if (part.gmProgram != null && part.gmProgram >= 0 && part.gmProgram <= 127) {
+          this.gmNote(at(start), n, duration, (n.velocity ?? 0.7) * 0.6, part.id, part.gmProgram, start)
+        } else if (part.id === 'instrument-organ') this.organ(at(start), n, duration, (n.velocity ?? 0.7) * 0.28, part.id, start)
+        else this.sampleNote(at(start), n.midi, duration,
+          (n.velocity ?? 0.7) * 0.6, this.bus(part.id), 0.018, 0.7, true, n, start)
       }
     }
     for (const part of this.extras) {
@@ -599,12 +686,19 @@ export class Engine {
     attack = 0.006,
     release = RELEASE,
     soft = velocity < 0.56,
+    bendNote?: BendableNote,
+    fromBeat?: number,
   ): void {
     const ctx = this.ctx!
     const sample = this.nearestSample(midi)
     const source = ctx.createBufferSource()
     source.buffer = soft ? sample.soft : sample.loud
-    source.playbackRate.value = 2 ** ((midi - sample.midi) / 12)
+    const playbackRate = 2 ** ((midi - sample.midi) / 12)
+    if (bendNote && fromBeat !== undefined) {
+      this.pitchBends(source.playbackRate, playbackRate, bendNote, fromBeat, time)
+    } else {
+      source.playbackRate.value = playbackRate
+    }
     const gain = ctx.createGain()
     const peak = Math.max(0.0001, Math.min(1, velocity))
     const releaseAt = time + Math.max(0.04, duration)
@@ -614,13 +708,41 @@ export class Engine {
     gain.gain.exponentialRampToValueAtTime(0.0001, releaseAt + release)
     source.connect(gain).connect(destination)
     const natural = source.buffer.duration / source.playbackRate.value
-    this.track(source, time, Math.min(time + natural, releaseAt + release + 0.05, this.noteBoundary))
+    const stop = bendNote?.pitchBends?.length
+      ? Math.min(releaseAt + release + 0.05, this.noteBoundary)
+      : Math.min(time + natural, releaseAt + release + 0.05, this.noteBoundary)
+    this.track(source, time, stop)
   }
 
-  private organ(time: number, midi: number, duration: number, velocity: number, id: string): void {
+  private pitchBends(param: AudioParam, baseValue: number, note: BendableNote, fromBeat: number, time: number): void {
+    const elapsed = Math.max(0, fromBeat - note.startBeat)
+    const points = (note.pitchBends ?? []).filter((point) =>
+      Number.isFinite(point.beat) && Number.isFinite(point.semitones) &&
+      point.beat >= 0 && point.beat < note.beats)
+    let semitones = 0
+    for (const point of points) {
+      if (point.beat > elapsed + 1e-9) break
+      semitones = point.semitones
+    }
+    const set = (value: number, at: number) => {
+      if (param.setValueAtTime) param.setValueAtTime(value, at)
+      else param.value = value
+    }
+    const initialValue = baseValue * 2 ** (semitones / 12)
+    param.value = initialValue
+    set(initialValue, time)
+    for (const point of points) {
+      if (point.beat <= elapsed + 1e-9) continue
+      const beat = note.startBeat + point.beat
+      set(baseValue * 2 ** (point.semitones / 12), time + this.seconds(fromBeat, beat))
+    }
+  }
+
+  private organ(time: number, note: BendableNote, duration: number, velocity: number, id: string, fromBeat: number): void {
     const ctx = this.ctx!
     const source = ctx.createOscillator()
-    source.frequency.value = 440 * 2 ** ((midi - 69) / 12)
+    const frequency = 440 * 2 ** ((note.midi - 69) / 12)
+    this.pitchBends(source.frequency, frequency, note, fromBeat, time)
     this.organWave ??= ctx.createPeriodicWave(new Float32Array(5), new Float32Array([0, 1, 0.55, 0.24, 0.12]))
     source.setPeriodicWave(this.organWave)
     const gain = ctx.createGain()
@@ -633,15 +755,15 @@ export class Engine {
     this.track(source, time, end + 0.09)
   }
 
-  private gmNote(time: number, midi: number, duration: number, velocity: number, id: string, program: number): void {
+  private gmNote(time: number, note: BendableNote, duration: number, velocity: number, id: string, program: number, fromBeat: number): void {
     const ctx = this.ctx!
     const samples = this.gmSamples.get(program)
     if (!samples?.length) throw new Error(`The GM sound bank is not ready for program ${program + 1}.`)
     const sample = samples.reduce((best, item) =>
-      Math.abs(item.midi - midi) < Math.abs(best.midi - midi) ? item : best)
+      Math.abs(item.midi - note.midi) < Math.abs(best.midi - note.midi) ? item : best)
     const source = ctx.createBufferSource()
     source.buffer = sample.buffer
-    source.playbackRate.value = 2 ** ((midi - sample.midi) / 12)
+    this.pitchBends(source.playbackRate, 2 ** ((note.midi - sample.midi) / 12), note, fromBeat, time)
     const gain = ctx.createGain()
     const end = Math.min(time + Math.max(0.04, duration), this.noteBoundary)
     gain.gain.setValueAtTime(0.0001, time)
@@ -650,15 +772,18 @@ export class Engine {
     gain.gain.exponentialRampToValueAtTime(0.0001, end + 0.3)
     source.connect(gain).connect(this.bus(id))
     const natural = sample.buffer.duration / source.playbackRate.value
-    this.track(source, time, Math.min(time + natural, end + 0.32, this.noteBoundary))
+    const stop = note.pitchBends?.length
+      ? Math.min(end + 0.32, this.noteBoundary)
+      : Math.min(time + natural, end + 0.32, this.noteBoundary)
+    this.track(source, time, stop)
   }
 
-  private piano(time: number, note: PianoNote, duration: number, id: string): void {
+  private piano(time: number, note: PianoNote, duration: number, id: string, fromBeat = note.startBeat): void {
     const velocity = note.velocity ?? (note.hand === 'right' ? 0.78 : 0.68)
-    this.sampleNote(time, note.midi, duration, velocity * 0.72, this.bus(id), 0.006, RELEASE, velocity < 0.56)
+    this.sampleNote(time, note.midi, duration, velocity * 0.72, this.bus(id), 0.006, RELEASE, velocity < 0.56, note, fromBeat)
   }
 
-  private vocal(time: number, note: MelodyNote, duration: number, id: string): void {
+  private vocal(time: number, note: MelodyNote, duration: number, id: string, fromBeat = note.startBeat): void {
     const ctx = this.ctx!
     const fundamental = 440 * 2 ** ((note.midi - 69) / 12)
     const harmonics = new Float32Array(33)
@@ -671,7 +796,7 @@ export class Engine {
     }
     const source = ctx.createOscillator()
     source.setPeriodicWave(ctx.createPeriodicWave(new Float32Array(33), harmonics))
-    source.frequency.value = fundamental
+    this.pitchBends(source.frequency, fundamental, note, fromBeat, time)
     const gain = ctx.createGain()
     const peak = Math.max(0.01, Math.min(1, note.velocity ?? 0.6)) * 0.22
     gain.gain.setValueAtTime(0, time)
@@ -683,8 +808,8 @@ export class Engine {
   }
 
   /** Creative parts use the softer piano velocity layer. */
-  private lead(time: number, note: PianoNote, duration: number, id: string): void {
-    this.sampleNote(time, note.midi, duration, (note.velocity ?? 0.7) * 0.6, this.bus(id), 0.018, 0.7, true)
+  private lead(time: number, note: PianoNote, duration: number, id: string, fromBeat = note.startBeat): void {
+    this.sampleNote(time, note.midi, duration, (note.velocity ?? 0.7) * 0.6, this.bus(id), 0.018, 0.7, true, note, fromBeat)
   }
 
   private pad(time: number, tones: number[], duration: number): void {

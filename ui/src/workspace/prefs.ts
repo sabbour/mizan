@@ -6,9 +6,12 @@ import type { PracticeView } from './PracticeViewPicker'
 
 export type KitType = 'acoustic' | 'electronic'
 export const KIT_TYPES: KitType[] = ['electronic', 'acoustic']
-/** Looks apply to either kit and draw its full geometry. `ClayStudyModel` is shown as "Hand-painted clay". */
+/** Shared 3D looks keep the full instrument geometry. `ClayStudyModel` is shown as "Hand-painted clay". */
 export const LOOKS = ['Realistic', 'ClayStudyModel', 'NeonRhythm', 'TechnicalBlueprint'] as const
 export type Look = (typeof LOOKS)[number]
+export const LOOK_LABEL: Record<Look, string> = {
+  Realistic: 'Realistic', ClayStudyModel: 'Hand-painted clay', NeonRhythm: 'Neon rhythm', TechnicalBlueprint: 'Technical blueprint',
+}
 /** A kit and its look, stored together, e.g. `electronic:Realistic`. */
 export type KitStyle = `${KitType}:${Look}`
 export const KIT_STYLES: KitStyle[] = KIT_TYPES.flatMap((kit) => LOOKS.map((look) => `${kit}:${look}` as KitStyle))
@@ -28,8 +31,18 @@ export type PracticePrefs = {
   click?: boolean
   sticking?: boolean
   kitStyle?: KitStyle
-  pianoView?: Exclude<PracticeView, 'kit'>
+  pianoView?: Extract<PracticeView, 'score' | 'hands' | 'keyboard'>
   drumsView?: Extract<PracticeView, 'score' | 'kit'>
+  guitarView?: Extract<PracticeView, 'score' | 'tab' | 'fretboard'>
+  bassView?: Extract<PracticeView, 'score' | 'tab' | 'fretboard'>
+  pianoTopView?: boolean
+  frettedHandedness?: 'right' | 'left'
+  frettedView?: 'guide' | 'mirror'
+  frettedLook?: Look
+  frettedNames?: boolean
+  frettedGuides?: boolean
+  /** Show the 3D hands, with their short wrists, on every instrument; on unless the player turned them off. */
+  hands?: boolean
 }
 
 const KEY = 'mizan:practice'
@@ -66,6 +79,28 @@ function read(warn: boolean): PracticePrefs {
   if ('drumsView' in saved) {
     if (saved.drumsView === 'score' || saved.drumsView === 'kit') prefs.drumsView = saved.drumsView
     else if (warn) console.warn('Ignoring the saved drum view; it is not one of the offered views.', saved.drumsView)
+  }
+  for (const key of ['guitarView', 'bassView'] as const) {
+    if (!(key in saved)) continue
+    if (saved[key] === 'score' || saved[key] === 'tab' || saved[key] === 'fretboard') prefs[key] = saved[key]
+    else if (warn) console.warn(`Ignoring the saved ${key}; it is not one of the offered views.`, saved[key])
+  }
+  if ('frettedHandedness' in saved) {
+    if (saved.frettedHandedness === 'right' || saved.frettedHandedness === 'left') prefs.frettedHandedness = saved.frettedHandedness
+    else if (warn) console.warn('Ignoring the saved guitar or bass alignment; it is not left-handed or right-handed.', saved.frettedHandedness)
+  }
+  if ('frettedView' in saved) {
+    if (saved.frettedView === 'guide' || saved.frettedView === 'mirror') prefs.frettedView = saved.frettedView
+    else if (warn) console.warn('Ignoring the saved guitar or bass view; it is not Finger guide or 3D mirror.', saved.frettedView)
+  }
+  if ('frettedLook' in saved) {
+    if ((LOOKS as readonly unknown[]).includes(saved.frettedLook)) prefs.frettedLook = saved.frettedLook as Look
+    else if (warn) console.warn('Ignoring the saved guitar or bass look; it is not one of the offered looks.', saved.frettedLook)
+  }
+  for (const key of ['pianoTopView', 'frettedNames', 'frettedGuides', 'hands'] as const) {
+    if (!(key in saved)) continue
+    if (typeof saved[key] === 'boolean') prefs[key] = saved[key]
+    else if (warn) console.warn(`Ignoring the saved ${key} preference; it is not on or off.`, saved[key])
   }
   if ('kitStyle' in saved) {
     if (KIT_STYLES.includes(saved.kitStyle as KitStyle)) prefs.kitStyle = saved.kitStyle as KitStyle

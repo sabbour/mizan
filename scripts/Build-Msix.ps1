@@ -1,9 +1,12 @@
 <#
 .SYNOPSIS
-    Builds the ARM64 Mizan shell and packages it with the UI, Python host, and FFmpeg.
+    Builds the ARM64 or x64 Mizan shell and packages it with the UI and Python host.
 
 .EXAMPLE
     pwsh -NoProfile -File .\scripts\Build-Msix.ps1 -Version 0.1.0 -SkipSign
+
+.EXAMPLE
+    pwsh -NoProfile -File .\scripts\Build-Msix.ps1 -Version 0.1.0 -Architecture x64 -SkipSign
 #>
 
 #Requires -Version 7.0
@@ -13,6 +16,8 @@ param(
     [ValidatePattern('^\d+\.\d+\.\d+$')]
     [string]$Version,
 
+    [ValidateSet("arm64", "x64")]
+    [string]$Architecture = "arm64",
     [ValidateRange(0, 65535)]
     [int]$PackageRevision = 0,
     [string]$Publisher = "CN=Ahmed Sabbour, O=Ahmed Sabbour, L=Redmond, S=Washington, C=US",
@@ -24,6 +29,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+Import-Module (Join-Path $PSScriptRoot "MizanBuildTools.psm1") -Force
 $root = Split-Path -Parent $PSScriptRoot
 $artifacts = Join-Path $root "artifacts"
 $work = Join-Path $env:TEMP "mizan-msix-build-$PID"
@@ -38,34 +44,60 @@ if (-not $BuildId) {
 if ($BuildId -notmatch '^\d{8}T\d{6}Z$') {
     throw "BuildId must be a UTC timestamp in yyyyMMddTHHmmssZ format."
 }
-$outputName = if ($taggedBuild) {
-    "Mizan_$($Version)_$($BuildId)_arm64.msix"
-} else {
-    "Mizan_$($Version)_arm64.msix"
-}
-$output = Join-Path $artifacts $outputName
+$Architecture = $Architecture.ToLowerInvariant()
+$pythonPlatform = Get-PythonPlatform $Architecture
+$output = Get-MsixOutputPath -ArtifactsDirectory $artifacts -Version $Version -Architecture $Architecture `
+    -BuildId $(if ($taggedBuild) { $BuildId } else { "" })
 Write-Host "Test build identity: $BuildId" -ForegroundColor Cyan
-
-function Find-WindowsSdkTool([string]$Name) {
-    $tool = @(
-        "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\$Name"
-        "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\arm64\$Name"
-        "${env:ProgramFiles}\Windows Kits\10\bin\*\x64\$Name"
-    ) | ForEach-Object { Resolve-Path $_ -ErrorAction SilentlyContinue } |
-        Sort-Object -Descending | Select-Object -First 1
-    if (-not $tool) { throw "$Name was not found. Install the Windows SDK." }
-    $tool.Path
-}
 
 function Invoke-Checked([scriptblock]$Command, [string]$Failure) {
     & $Command
     if ($LASTEXITCODE -ne 0) { throw $Failure }
 }
 
+function Add-YouTubeJavaScriptRuntime([string]$Destination) {
+    $nodeVersion = "24.22.0"
+    $archives = @{
+        arm64 = @{
+            name = "node-v24.22.0-win-arm64.zip"
+            sha256 = "3a5c209a5bc59e65b3bc0fa13ed5e166a26bd3d55332847f498b76b037408d61"
+        }
+        x64 = @{
+            name = "node-v24.22.0-win-x64.zip"
+            sha256 = "f9683a19877e12a9b167305c8db71040d812876359de21f0d2e97c3f321f80c3"
+        }
+    }
+    $archive = $archives[$Architecture]
+    $archivePath = Join-Path $work $archive.name
+    $archiveUrl = "https://nodejs.org/dist/v$nodeVersion/$($archive.name)"
+    Invoke-WebRequest -Uri $archiveUrl -OutFile $archivePath
+    $actualHash = (Get-FileHash -Path $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualHash -ne $archive.sha256) {
+        throw "The Node.js $nodeVersion runtime archive failed SHA-256 verification."
+    }
+
+    $unpacked = Join-Path $work "node-runtime"
+    Expand-Archive -LiteralPath $archivePath -DestinationPath $unpacked
+    $source = Join-Path $unpacked "node-v$nodeVersion-win-$Architecture"
+    $runtime = Join-Path $Destination "js-runtime"
+    New-Item -ItemType Directory -Path $runtime -Force | Out-Null
+    Copy-Item (Join-Path $source "node.exe") $runtime
+    Get-ChildItem $source -Filter "*.dll" -File | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination $runtime
+    }
+    $node = Join-Path $runtime "node.exe"
+    $reportedVersion = & $node --version
+    if ($LASTEXITCODE -ne 0 -or $reportedVersion.Trim() -ne "v$nodeVersion") {
+        throw "The bundled Node.js runtime failed its version check."
+    }
+}
+
 if (-not $Python) { $Python = Join-Path $root "host\.venv\Scripts\python.exe" }
-if (-not (Test-Path $Python -PathType Leaf)) { throw "ARM64 Python 3.12 was not found: $Python" }
-$pythonInfo = & $Python -c "import platform,sys; print(f'{sys.version_info.major}.{sys.version_info.minor}|{platform.machine()}')"
-if ($pythonInfo.Trim() -ne "3.12|ARM64") { throw "Packaging requires Python 3.12 ARM64; found $pythonInfo." }
+if (-not (Test-Path $Python -PathType Leaf)) {
+    throw "$Architecture Python 3.12 was not found: $Python. Run scripts\Initialize-HostEnvironment.ps1 -Architecture $Architecture, or pass -Python."
+}
+$pythonInfo = Get-PythonIdentity $Python
+if ($pythonInfo -ne "3.12|$pythonPlatform") { throw "Packaging requires Python 3.12 $pythonPlatform; found '$pythonInfo' at $Python." }
 
 New-Item -ItemType Directory -Path $artifacts -Force | Out-Null
 Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
@@ -88,8 +120,12 @@ finally {
 }
 
 Invoke-Checked {
-    dotnet publish $project -c Release -r win-arm64 --self-contained true -p:Version=$Version -o $publish
+    dotnet publish $project -c Release -r "win-$Architecture" --self-contained true -p:Version=$Version -o $publish
 } "The WinUI shell publish failed."
+Assert-DotNetRuntimeVersion `
+    -AssetsPath (Join-Path (Split-Path -Parent $project) "obj\project.assets.json") `
+    -Architecture $Architecture `
+    -ExpectedVersion "10.0.15"
 
 Copy-Item (Join-Path $publish "*") $staging -Recurse -Force
 Remove-Item (Join-Path $staging "*.pdb") -Force -ErrorAction SilentlyContinue
@@ -98,10 +134,12 @@ Copy-Item (Join-Path $root "ui\dist") (Join-Path $staging "ui\dist") -Recurse -F
 Copy-Item (Join-Path $root "LICENSE"), (Join-Path $root "THIRD_PARTY_NOTICES.md") $staging
 Copy-Item (Join-Path $root "licenses") (Join-Path $staging "licenses") -Recurse
 
-Write-Host "Staging Python 3.12 ARM64 runtime..." -ForegroundColor Cyan
+Write-Host "Staging Python 3.12 $Architecture runtime..." -ForegroundColor Cyan
 Invoke-Checked {
     & $Python (Join-Path $root "scripts\package_python.py") (Join-Path $staging "Python")
 } "The Python runtime staging step failed."
+Write-Host "Bundling the YouTube JavaScript challenge runtime..." -ForegroundColor Cyan
+Add-YouTubeJavaScriptRuntime (Join-Path $staging "Python")
 $buildInfoPath = Join-Path $staging "Python\Lib\site-packages\mizan\build_info.json"
 $buildInfo = @{ version = $Version; buildId = $BuildId } | ConvertTo-Json -Compress
 [System.IO.File]::WriteAllText(
@@ -109,12 +147,6 @@ $buildInfo = @{ version = $Version; buildId = $BuildId } | ConvertTo-Json -Compr
     $buildInfo,
     [System.Text.UTF8Encoding]::new($false)
 )
-
-$ffmpeg = & $Python -c "from mizan.engine.media import ffmpeg_path; print(ffmpeg_path())" |
-    Where-Object { $_ -and -not $_.StartsWith("[") } | Select-Object -Last 1
-if (-not $ffmpeg -or -not (Test-Path $ffmpeg -PathType Leaf)) { throw "FFmpeg was not found." }
-New-Item -ItemType Directory -Path (Join-Path $staging "Tools") -Force | Out-Null
-Copy-Item $ffmpeg (Join-Path $staging "Tools\ffmpeg.exe")
 
 Write-Host "Generating package assets..." -ForegroundColor Cyan
 $assets = Join-Path $staging "Assets"
@@ -147,6 +179,7 @@ $sourceIcon.Dispose()
 $manifest = Get-Content $manifestTemplate -Raw
 $manifest = $manifest -replace '(<Identity[^>]*?)Version="[^"]*"', "`$1Version=`"$Version.$PackageRevision`""
 $manifest = $manifest -replace '(<Identity[^>]*?)Publisher="[^"]*"', "`$1Publisher=`"$Publisher`""
+$manifest = $manifest -replace '(<Identity[^>]*?)ProcessorArchitecture="[^"]*"', "`$1ProcessorArchitecture=`"$Architecture`""
 [System.IO.File]::WriteAllText(
     (Join-Path $staging "AppxManifest.xml"),
     $manifest,

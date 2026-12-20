@@ -11,20 +11,65 @@
   background: var(--accent-wash);
 }
 
-.analysis-notice {
+/* Saved-song notices and the playability note share one row of the header; each is a single line, wrapping only when the
+   window is narrow, so the score, tab and 3D guide keep the height. Longer explanations open over the practice view. */
+.ws-notices {
+  position: relative;
   grid-column: 1 / -1;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 12px 16px;
+  gap: 6px 16px;
+  min-width: 0;
+}
+.ws-notices > .lesson-panel { flex: 1 1 100%; }
+
+.analysis-notice {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 6px 4px 12px;
   background: var(--accent-wash);
   border: 1px solid var(--line);
+  border-radius: 6px;
   font-size: 13px;
+  line-height: 1.35;
 }
+.analysis-notice-item { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; min-width: 0; }
+.analysis-notice-item > strong { min-width: 0; overflow-wrap: anywhere; }
+.analysis-notice-item .btn { flex-shrink: 0; padding-block: 3px; }
+.analysis-notice-error { flex-basis: 100%; margin: 0; color: var(--danger); overflow-wrap: anywhere; }
 
-.analysis-notice p { margin: 4px 0 0; }
-.analysis-notice button { flex-shrink: 0; }
+/* The details sit in the flow as a link-like summary; the panel is anchored to the notice row, not the summary, so it
+   never runs off the right edge. */
+.notice-details > summary { width: fit-content; color: var(--accent-deep); font-weight: 400; white-space: nowrap; cursor: pointer; }
+.notice-details[open] > summary { font-weight: 600; }
+.notice-details-panel {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 6px);
+  left: 0;
+  width: max-content;
+  max-width: min(72ch, 100%);
+  max-height: min(40vh, 280px);
+  overflow: auto;
+  padding: 10px 12px;
+  background: #ffffff;
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.12);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.notice-details-panel p { margin: 0; }
+.notice-details-panel p + p { margin-top: 6px; }
 .vocal-note { grid-column: 1 / -1; margin: -10px 0 0; padding-bottom: 2px; font-size: 12px; color: var(--ink-2); }
 .ws[data-instrument="vocals"] .guide { position: sticky; bottom: 0; width: 100%; flex-shrink: 0; background: white; height: 160px; border-top: 1px solid var(--line); }
 .ws[data-instrument="vocals"] .guide-canvas { width: 100%; max-width: 1320px; height: 125px; display: block; margin: 0 auto; }
@@ -44,6 +89,7 @@
 /* Drums with the 3D kit: the score on the left, the kit in its own pane on the right, as tall as the workspace. */
 .ws-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(380px, 42%); min-height: 0; }
 .ws-split > .score { min-width: 0; }
+.ws > .fretted-tab { align-self: stretch; min-height: 0; overflow-y: auto; }
 .ws-split > .practice-kit {
   position: relative;
   display: flex;
@@ -51,6 +97,7 @@
   gap: 8px;
   min-width: 0;
   min-height: 0;
+  overflow-y: auto;
   padding: 10px 14px 12px;
   border-top: 0;
   border-left: 1px solid var(--line);
@@ -96,6 +143,10 @@
 .practice-piano .practice-stage[hidden] { display: none; }
 .practice-piano > .practice-hands { margin: 0; }
 .practice-kit .practice-stage { position: relative; max-width: 1320px; height: 280px; margin: 0 auto; }
+/* Wide screens: a taller, fixed-height drum stage so the kit and hands read at size (the split workspace still fills its column). */
+@media (min-width: 1100px) and (min-height: 761px) {
+  .practice-kit:not(.practice-piano) .practice-stage { height: min(56vw, 560px); }
+}
 .practice-kit .practice-canvas { display: block; width: 100%; height: 100%; }
 .kit-label {
   position: absolute;
@@ -179,6 +230,20 @@
 .kit-look select:hover { border-color: var(--ink-3); }
 .kit-look select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .kit-hand { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; }
+.kit-toggle {
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.kit-toggle[aria-pressed="true"] { border-color: var(--accent-edge); background: var(--accent-wash); box-shadow: inset 0 0 0 1px var(--accent-edge); }
+.kit-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .kit-hand b { font-weight: 800; }
 .kit-hand[data-hand='left'] b { color: var(--hand-left); }
 .kit-hand[data-hand='right'] b { color: var(--hand-right); }
@@ -217,7 +282,7 @@
   /* Title, position, then every view and track control in one wrapping column: the title never drops below a readable width. */
   grid-template-columns: minmax(220px, 1fr) auto auto;
   align-items: center;
-  gap: 24px;
+  gap: 8px 24px;
   padding: 10px 24px;
   border-bottom: 1px solid var(--line);
 }
@@ -460,6 +525,136 @@
   height: 16px;
   color: var(--accent);
 }
+.track-edit {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: none;
+  min-height: 36px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.track-edit svg {
+  width: 15px;
+  height: 15px;
+}
+
+.track-edit:hover,
+.track-edit:focus-visible {
+  background: var(--chrome);
+  color: var(--ink);
+  outline: none;
+}
+
+.track-instrument-dialog {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 11;
+  width: min(400px, calc(100vw - 32px));
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #ffffff;
+  box-shadow: 0 2px 4px rgb(17 17 17 / 0.08), 0 12px 32px rgb(17 17 17 / 0.14);
+}
+
+.track-instrument-dialog form {
+  display: grid;
+  gap: 10px;
+}
+
+.track-instrument-heading,
+.track-instrument-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.track-instrument-heading strong {
+  font-size: 14px;
+}
+
+.track-instrument-close {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 22px;
+  cursor: pointer;
+}
+
+.track-instrument-close:hover,
+.track-instrument-close:focus-visible {
+  background: var(--chrome);
+  outline: none;
+}
+
+.track-instrument-field {
+  display: grid;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.track-instrument-field select {
+  min-height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+}
+
+.track-instrument-field select:focus-visible,
+.track-instrument-close:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.track-instrument-origin {
+  margin: 0 6px;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.track-instrument-actions {
+  justify-content: flex-end;
+  margin-top: 4px;
+}
+
+.track-instrument-actions .btn {
+  min-height: 36px;
+  padding-inline: 12px;
+}
+
+.track-instrument-actions .btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.track-edit:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
 .track-row {
   display: flex;
   align-items: center;
@@ -522,6 +717,38 @@
   width: 66px;
   accent-color: var(--accent-deep);
 }
+
+/* Playability note: what the repair changed, quiet and in the notice row above the practice view. */
+.playability-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  flex: 1 1 320px;
+  min-width: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.playability-lines { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.playability-switch { display: inline-flex; border: 1px solid var(--line-2); border-radius: 6px; overflow: hidden; }
+.playability-switch button {
+  padding: 2px 9px;
+  border: 0;
+  background: #fff;
+  color: var(--ink-2);
+  font: inherit;
+  cursor: pointer;
+}
+.playability-switch button[aria-pressed="true"] { background: var(--accent-wash); color: var(--accent-deep); font-weight: 600; }
+.playability-where ul { margin: 0; padding: 0; list-style: none; }
+.playability-where li + li { margin-top: 2px; }
+.playability-where .notice-details-panel p { margin-top: 6px; color: var(--ink-2); }
+.playability-where li button { border: 0; background: none; padding: 0; color: var(--accent-deep); font: inherit; text-decoration: underline; cursor: pointer; }
+.fretted-fret.is-adjusted { text-decoration: underline dotted 2px; text-underline-offset: 3px; }
+.fretted-unplayable-mark { fill: var(--danger); font-size: 14px; font-weight: 700; }
 
 .audio-error {
   position: absolute;
@@ -1338,7 +1565,7 @@
 
 @media (max-width: 1180px) {
   .ws-head {
-    gap: 18px;
+    column-gap: 18px;
   }
 
   .ws-draft {
@@ -1438,7 +1665,7 @@
   .ws-head { display: flex; flex-wrap: wrap; gap: 8px 16px; }
   .ws-title { flex: 1 1 100%; }
   .ws-controls { flex: 1 1 auto; justify-content: flex-start; }
-  .lesson-panel { flex: 1 1 100%; min-width: 0; }
+  .lesson-panel, .ws-notices { flex: 1 1 100%; min-width: 0; }
 }
 @media (max-width: 760px) {
   .lesson-panel { flex-direction: column; }
@@ -1448,6 +1675,20 @@
   .lesson-facts { display: none; }
   .lesson-goal { font-size: 13px; }
   .lesson-nav .btn { padding-block: 4px; }
+}
+@media (max-height: 820px) and (min-width: 1100px) {
+  /* Guitar and bass: keep the 3D view and the tab on screen together by trimming the lesson card to its goal and one line of detail. */
+  .ws[data-practice-instrument="guitar"] .lesson-panel,
+  .ws[data-practice-instrument="bass"] .lesson-panel { align-items: center; padding: 5px 12px; }
+  .ws[data-practice-instrument="guitar"] .lesson-main,
+  .ws[data-practice-instrument="bass"] .lesson-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 16px; }
+  .ws[data-practice-instrument="guitar"] .lesson-facts,
+  .ws[data-practice-instrument="bass"] .lesson-facts { display: none; }
+  .ws[data-practice-instrument="guitar"] .lesson-goal,
+  .ws[data-practice-instrument="bass"] .lesson-goal {
+    display: -webkit-box; overflow: hidden; font-size: 13px; line-height: 1.3;
+    -webkit-line-clamp: 1; -webkit-box-orient: vertical;
+  }
 }
 
 /* The 3D piano's stage is shaped like a keybed, so the frame is spent on the keys rather than the stand. */
@@ -1459,4 +1700,14 @@
   .transport { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: 'main main' 'speed go' 'tools tools'; row-gap: 10px; }
   .transport-main { justify-self: center; }
   .goto input { width: 104px; }
+}
+
+@media (max-height: 560px) {
+  .ws-foot { padding-block: 4px; }
+  .transport { row-gap: 4px; }
+  .ws-split > .practice-kit { gap: 4px; padding-block: 4px; }
+}
+
+@media (max-width: 1099px) and (max-height: 560px) {
+  .ws-split > .practice-kit .practice-stage { height: 100px; }
 }

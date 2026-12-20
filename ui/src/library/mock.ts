@@ -1,6 +1,8 @@
 import { buildSong } from '../workspace/song'
-import type { Entry, Folder, MidiSearchResult, ModelDownloads, PopularChart, QueueJob, Stage, Stem, TranscriptionModel } from './bridge'
+import type { CloudProvider, Entry, FfmpegStatus, Folder, MidiSearchResult, ModelDownloads, PopularChart, QueueJob, Stage, Stem, TranscriptionModel, YouTubeAuthStatus } from './bridge'
 import { foldSearchText } from './searchText'
+import { gmInstrumentName } from '../workspace/gmInstruments'
+import type { PlayabilitySaveRequest } from '../workspace/playability'
 
 // A stand-in host for the browser dev server: same calls and shapes as the Python bridge.
 
@@ -9,7 +11,7 @@ const STAGES: Stage[] = ['inspect', 'download', 'decode', 'detect', 'separate', 
 
 const entries: Entry[] = [
   {
-    id: 's1', title: 'Paper Rain', artist: 'Mizan Sessions', thumbnail: null, source: 'youtube', parts: ['Piano', 'Drum kit'], recording: true, duration: 196,
+    id: 's1', title: 'Paper Rain', artist: 'Mizan Sessions', thumbnail: null, source: 'youtube', parts: ['Piano', 'Drum kit', 'Electric Guitar Clean'], recording: true, duration: 196,
     createdAt: ago(60 * 30), practicedAt: ago(95), outdated: false, transcriptionModel: 'muscriptor-medium', separationMethod: 'htdemucs-6s-onnx',
     folders: ['f1'],
     position: { bar: 34, loop: { startBar: 33, endBar: 38 }, loopName: null, rate: 0.75, trackId: 'piano', muted: ['piano'], solo: [] },
@@ -186,6 +188,29 @@ setInterval(advance, 500)
 
 const ok = <T extends object>(v: T) => Promise.resolve({ ok: true as const, ...v })
 const fail = (code: string, message: string, fix?: string) => Promise.resolve({ ok: false as const, error: { code, message, fix } })
+const RELEASE_UPDATE_FIXTURE_KEY = 'mizan:dev-release-update-fixture'
+
+function readReleaseUpdateFixture(): Record<string, unknown> | null {
+  if (!import.meta.env.DEV || typeof window === 'undefined') return null
+  try {
+    const fixture: unknown = JSON.parse(window.localStorage.getItem(RELEASE_UPDATE_FIXTURE_KEY) ?? 'null')
+    return fixture && typeof fixture === 'object' && !Array.isArray(fixture)
+      ? fixture as Record<string, unknown>
+      : null
+  } catch {
+    return null
+  }
+}
+function readReleaseUpdateFixtureArray<T>(key: string): T[] | null {
+  const value = readReleaseUpdateFixture()?.[key]
+  return Array.isArray(value) ? value as T[] : null
+}
+function readReleaseUpdateResultFixture(): Record<string, unknown> | null {
+  const value = readReleaseUpdateFixture()?.releaseUpdate
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null
+}
 const find = (id: string) => jobs.find((j) => j.id === id)
 const visible = () => jobs.filter((j) => j.status !== 'cancelled' && j.order > -100).sort((a, b) => a.order - b.order)
 const scores = new Map<string, ReturnType<typeof buildSong>>()
@@ -197,6 +222,21 @@ const score = (entry: Entry) => {
     if (!song.tracks.some((track) => track.group !== 'creative' && track.instrument === 'piano')) song.piano = []
     if (!song.tracks.some((track) => track.group !== 'creative' && track.instrument === 'drums')) song.drums = []
     if (!song.tracks.some((track) => track.group !== 'creative' && track.instrument === 'vocals')) song.vocals = []
+    if (entry.id === 's1' && entry.parts.includes('Electric Guitar Clean')) {
+      const guitar: ReturnType<typeof buildSong>['tracks'][number] = {
+        id: 'instrument-clean-electric-guitar', instrument: 'other', name: 'Electric Guitar Clean',
+        detail: 'Draft notes from original mix; unverified instrument label',
+        gmProgram: 27, group: 'detected', sourceInstrument: 'clean_electric_guitar',
+      }
+      song.tracks.push(guitar)
+      song.instrumentNotes = {
+        ...song.instrumentNotes,
+        [guitar.id]: [
+          { midi: 64, startBeat: 0, beats: 1, velocity: 0.7, trackId: guitar.id, sourceInstrument: 'clean_electric_guitar' },
+          { midi: 67, startBeat: 2, beats: 0.5, velocity: 0.6, trackId: guitar.id, sourceInstrument: 'clean_electric_guitar' },
+        ],
+      }
+    }
     scores.set(entry.id, song)
   }
   return scores.get(entry.id)!
@@ -204,27 +244,71 @@ const score = (entry: Entry) => {
 
 let mockHfConfigured = false
 let mockModel: TranscriptionModel = 'muscriptor-small'
+let mockCloudProvider: CloudProvider = 'azure'
+let mockFfmpegPath: string | null = null
+let mockYoutubeAuth: YouTubeAuthStatus = { signedIn: false, source: null }
+const mockFfmpegStatus = (): FfmpegStatus => ({
+  configuredPath: mockFfmpegPath,
+  effectivePath: mockFfmpegPath ?? 'ffmpeg',
+  available: true,
+  issue: null,
+})
+const mockCloudProviders = [
+  { id: 'azure', name: 'Azure' },
+  { id: 'gcp', name: 'Google Cloud' },
+  { id: 'aws', name: 'AWS' },
+] as const
+const mockCloudProviderName = (provider: CloudProvider) =>
+  mockCloudProviders.find((item) => item.id === provider)?.name ?? provider
 const mockDownloads: ModelDownloads = {
   'muscriptor-small': { downloaded: false, active: false, bytesReceived: 0, totalBytes: 411888600, bytesPerSecond: null, error: null },
   'muscriptor-medium': { downloaded: false, active: false, bytesReceived: 0, totalBytes: 1228144472, bytesPerSecond: null, error: null },
   'muscriptor-large': { downloaded: false, active: false, bytesReceived: 0, totalBytes: 5465642136, bytesPerSecond: null, error: null },
 }
 export const mockHost = {
+  github_release_update_check: () => ok(readReleaseUpdateResultFixture() ?? {
+    status: 'unsupported',
+    currentVersion: null,
+    latestVersion: null,
+    tagName: null,
+    releaseNotes: null,
+    releaseUrl: null,
+    message: 'Update checks are available only in the installed Windows app.',
+  }),
   model_download_status: () => ok({ models: structuredClone(mockDownloads) }),
-  cloud_status: () => ok({ available: false, configured: false, mode: 'local' as const,
+  cloud_providers: () => ok({ providers: mockCloudProviders, activeProvider: mockCloudProvider }),
+  cloud_settings: (provider: CloudProvider) => ok({ provider, settings: { provider } }),
+  select_cloud_provider: (provider: CloudProvider) => {
+    mockCloudProvider = provider
+    return ok({ provider, providerName: mockCloudProviderName(provider) })
+  },
+  cloud_status: (_requestId?: string, provider: CloudProvider = mockCloudProvider) => ok({
+    provider, providerName: mockCloudProviderName(provider),
+    available: false, configured: false, mode: 'local' as const,
     issue: 'Cloud setup needs the installed Mizan app.' }),
+  cloud_readiness_progress: () => ok({
+    stage: 'idle', detail: null, elapsedSeconds: 0, timeoutSeconds: 120,
+  }),
+  cancel_cloud_status: () => ok({ cancelRequested: false }),
   cloud_setup_progress: () => ok({ operation: null, stage: '', completed: 0, total: 0, detail: null }),
   cancel_cloud_setup: () => ok({ cancelRequested: false }),
+  list_cloud_subscriptions: () => fail('host_required', 'Cloud account discovery needs the installed Mizan app.'),
   azure_subscriptions: () => fail('host_required', 'Azure subscription discovery needs the installed Mizan app.'),
-  configure_cloud: () => fail('host_required', 'Cloud setup needs the installed Mizan app.'),
-  prepare_cloud: () => fail('host_required', 'Azure provisioning needs the installed Mizan app.'),
+  configure_cloud: (_config: unknown, provider: CloudProvider = mockCloudProvider) =>
+    fail('host_required', `${mockCloudProviderName(provider)} setup needs the installed Mizan app.`),
+  prepare_cloud: (_config: unknown, _consent: boolean, provider: CloudProvider = mockCloudProvider) =>
+    fail('host_required', `${mockCloudProviderName(provider)} resource setup needs the installed Mizan app.`),
   enable_cloud_logging: () => fail('host_required', 'Azure log configuration needs the installed Mizan app.'),
   build_cloud_worker: () => fail('host_required', 'Azure image build needs the installed Mizan app.'),
-  finish_cloud: () => fail('host_required', 'Azure Job creation needs the installed Mizan app.'),
-  set_processing_mode: (mode: string) => mode === 'local'
+  import_cloud_image: (_sourceImage: string, provider: CloudProvider = mockCloudProvider) =>
+    fail('host_required', `${mockCloudProviderName(provider)} worker-image verification needs the installed Mizan app.`),
+  finish_cloud: (_image: string, _useSavedToken: boolean, provider: CloudProvider = mockCloudProvider) =>
+    fail('host_required', `${mockCloudProviderName(provider)} GPU job setup needs the installed Mizan app.`),
+  set_processing_mode: (mode: string, _provider: CloudProvider = mockCloudProvider) => mode === 'local'
     ? ok({ mode: 'local' as const })
-    : fail('cloud_not_ready', 'Cloud processing needs the installed Mizan app and a working Azure Job.'),
-  clear_cloud: () => ok({ configured: false, mode: 'local' as const }),
+    : fail('cloud_not_ready', 'Cloud processing is not available in this browser preview. Use the installed Mizan app to set up Azure, Google Cloud, or AWS.'),
+  clear_cloud: (provider: CloudProvider = mockCloudProvider) =>
+    ok({ provider, providerName: mockCloudProviderName(provider), configured: false, mode: 'local' as const }),
   start_model_download(model: TranscriptionModel) {
     if (!Object.hasOwn(mockDownloads, model))
       return fail('invalid_transcription_model', 'Choose a MuScriptor size to download.')
@@ -259,6 +343,33 @@ export const mockHost = {
     mockModel = model
     return ok({ model })
   },
+  ffmpeg_status: () => ok(mockFfmpegStatus()),
+  set_ffmpeg_path(path: string) {
+    mockFfmpegPath = path || null
+    return ok(mockFfmpegStatus())
+  },
+  browse_ffmpeg_path: () => fail(
+    'file_picker_unavailable',
+    'File browsing is available in the Windows app. Enter the full path to ffmpeg.exe here.',
+  ),
+  youtube_auth_status: () => ok(mockYoutubeAuth),
+  youtube_sign_in: () => fail(
+    'youtube_sign_in_unavailable',
+    'YouTube sign-in in a browser window is available only in the Windows app. You can import cookies.txt instead.',
+  ),
+  youtube_sign_out() {
+    mockYoutubeAuth = { signedIn: false, source: null }
+    return ok(mockYoutubeAuth)
+  },
+  import_youtube_cookies(path: string) {
+    if (!path.trim()) return fail('invalid_youtube_cookies', 'Choose a cookies.txt file.')
+    mockYoutubeAuth = { signedIn: true, source: 'file' }
+    return ok(mockYoutubeAuth)
+  },
+  browse_youtube_cookies: () => fail(
+    'file_picker_unavailable',
+    'File browsing is available in the Windows app. Enter the full path to cookies.txt here.',
+  ),
   hf_token_status: () => ok({ configured: mockHfConfigured }),
   set_hf_token(token: string) {
     if (!token.trim()) return fail('invalid_token', 'Enter a Hugging Face token.')
@@ -309,22 +420,41 @@ export const mockHost = {
       videoId, title, artist,
       thumbnail: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
     }))
-    const globalChart = [
-      ['fcnDmrtj6Sk', 'Shakira, Burna Boy - Dai Dai (Official Video)', 'Shakira'],
-      ['fRIhCiUVaKs', 'KAROL G, Judeline, rusowsky - BbY WOW (Visualizer)', 'KAROL G'],
-      ['xvT1jH8B9AM', 'KALYANI (with Shreya Ghoshal) OFFICIAL MUSIC VIDEO | ARJN | KDS | FIFTY4 | RONN | SHREYA GHOSHAL |', 'MONEY VERSE RECORDS'],
-      ['s2HYl12gmOY', 'Parvati - Full Song | Hanuman Ansh | Sadhu Tiwari | Shobhinaw Satyaa | In Cinemas Now', 'Times Music Spiritual'],
-      ['vRjaGgDsWSo', 'Casa Tupka Anthemo | @YoYoHoneySingh feat. Priyanshi | Full Video', 'Yo Yo Honey Singh'],
-      ['is8UDe2PhKQ', "KATSEYE (캣츠아이) 'Hootie Frutti' Official MV", 'HYBE LABELS'],
-      ['JqFzhcWo3EU', 'Yeshanagula | The Paradise | Nani | Keerthy Suresh | Anirudh Ravichander | Srikanth Odela', 'Saregama Telugu'],
-      ['vSA7yMrTETg', 'Xamdam Sobirov - Peshta / Хамдам Собиров - Пешта / Video Klip', 'Xamdam Sobirov'],
-    ].map(([videoId, title, artist], index) => ({
-      videoId, title, artist, rank: index + 1,
+    const playlistRows = (songs: [string, string, string][]) => songs.map(([videoId, title, artist]) => ({
+      videoId, title, artist,
       thumbnail: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
     }))
+    const popsBiggestHits = playlistRows([
+      ['ic8j13piAhQ', 'Taylor Swift - Cruel Summer (Official Audio)', 'Taylor Swift'],
+      ['ekr2nIex040', 'ROSÉ & Bruno Mars - APT. (Official Music Video)', 'ROSÉ'],
+      ['yebNIHKAC4A', '“Golden” Official Lyric Video | KPop Demon Hunters | Sony Animation',
+        'Sony Pictures Animation'],
+      ['kPa7bsKwL-c', 'Lady Gaga, Bruno Mars - Die With A Smile (Official Music Video)', 'Lady Gaga'],
+      ['RgKAFK5djSk', 'Wiz Khalifa - See You Again ft. Charlie Puth [Official Video] Furious 7 Soundtrack',
+        'Wiz Khalifa'],
+      ['ko70cExuzZM', 'Taylor Swift - The Fate of Ophelia (Official Music Video)', 'Taylor Swift'],
+    ])
+    const classicRocksGreatestHits = playlistRows([
+      ['OMOGaugKpzs', 'The Police - Every Breath You Take (Official Music Video)', 'The Police'],
+      ['eWiHX_xWa6Y', 'Dream On', 'Aerosmith'],
+      ['v2AC41dglnM', 'AC/DC - Thunderstruck (Official Video)', 'AC/DC'],
+      ['ZWijx_AgPiA', 'Creedence Clearwater Revival - Fortunate Son',
+        'Creedence Clearwater Revival'],
+      ['P5ZJui3aPoQ', 'Kansas - Carry on Wayward Son (Official Video)', 'KANSAS'],
+      ['VsNtkuJEgRQ', 'Stevie Nicks - Edge of Seventeen (2019 Remaster) (Official Audio)', 'Stevie Nicks'],
+    ])
+    const allTimeAlt = playlistRows([
+      ['hTWKbfoikeg', 'Nirvana - Smells Like Teen Spirit (Official Music Video)', 'Nirvana'],
+      ['6hzrDeceEKc', 'Oasis - Wonderwall (Official Video)', 'Oasis'],
+      ['gGdGFtwCNBE', 'The Killers - Mr. Brightside (Official Music Video)', 'TheKillersMusic'],
+      ['Soa3gO7tL-c', 'Green Day - Boulevard Of Broken Dreams [Official Music Video] [4K Upgrade]', 'Green Day'],
+      ['mzJj5-lubeM', 'Red Hot Chili Peppers - Scar Tissue [Official Music Video] [HD UPGRADE]',
+        'Red Hot Chili Peppers'],
+      ['UprcpdwuwCg', 'twenty one pilots: Heathens (from Suicide Squad: The Album) [OFFICIAL VIDEO]', 'Fueled By Ramen'],
+    ])
     const snapshot: PopularChart = {
       title: 'YouTube Music',
-      fetchedAt: '2026-10-10T08:49:51.327717+00:00',
+      fetchedAt: '2026-10-13T00:00:00.000Z',
       sample: true,
       sections: [
         {
@@ -339,15 +469,37 @@ export const mockHost = {
           rows: hitList,
         },
         {
-          id: 'global-top-100',
-          title: 'Top 100 Songs Global',
-          publisher: 'YouTube Music Global Charts',
-          sourceUrl: 'https://music.youtube.com/playlist?list=PL4fGSI1pDJn6puJdseH2Rt9sMvt9E2M4i',
-          kind: 'chart',
+          id: 'pops-biggest-hits',
+          title: "Pop's Biggest Hits",
+          publisher: 'YouTube Music',
+          sourceUrl: 'https://music.youtube.com/playlist?list=RDCLAK5uy_nmS3YoxSwVVQk9lEQJ0UX4ZCjXsW_psU8',
+          kind: 'editorial',
           status: 'available',
-          description: "This week's ranking of the most popular songs on YouTube.",
-          chartDate: '20261010',
-          rows: globalChart,
+          description: 'The biggest pop songs from the last two decades, all in one place.',
+          chartDate: '',
+          rows: popsBiggestHits,
+        },
+        {
+          id: 'classic-rock-greatest-hits',
+          title: "Classic Rock's Greatest Hits",
+          publisher: 'YouTube Music',
+          sourceUrl: 'https://music.youtube.com/playlist?list=RDCLAK5uy_nZiG9ehz_MQoWQxY5yElsLHCcG0tv9PRg',
+          kind: 'editorial',
+          status: 'available',
+          description: 'Essential hits from the classic rock era, featuring long hair, big solos and singers who graduated from frontman school with honors! ',
+          chartDate: '',
+          rows: classicRocksGreatestHits,
+        },
+        {
+          id: 'all-time-alt',
+          title: 'All-Time Alt',
+          publisher: 'YouTube Music',
+          sourceUrl: 'https://music.youtube.com/playlist?list=RDCLAK5uy_mgHrXs_5F6wPwPFA47S8yrzCfjCi4AXDE',
+          kind: 'editorial',
+          status: 'available',
+          description: "Alternative hits from the '90s through today.",
+          chartDate: '',
+          rows: allTimeAlt,
         },
       ],
     }
@@ -402,6 +554,38 @@ export const mockHost = {
     const needle = foldSearchText(query.trim())
     return ok({ results: results.filter((item) => foldSearchText(`${item.title} ${item.artist}`).includes(needle)) })
   },
+  search_midi_bitmidi(query: string) {
+    const results: MidiSearchResult[] = [{
+      id: 'bitmidi:mock-1',
+      provider: 'bitmidi',
+      dedupeKey: 'mock-file:bitmidi-lunar-waltz',
+      source: 'BitMidi',
+      title: 'Lunar Waltz',
+      artist: null,
+      license: 'Not listed by source',
+      licenseUrl: null,
+      attribution: 'Not listed by source',
+      sourceUrl: 'https://bitmidi.com/lunar-waltz',
+    }]
+    const needle = foldSearchText(query.trim())
+    return ok({ results: results.filter((item) => foldSearchText(item.title).includes(needle)) })
+  },
+  search_midi_freemidi(query: string) {
+    const results: MidiSearchResult[] = [{
+      id: 'freemidi:1034',
+      provider: 'freemidi',
+      dedupeKey: 'mock-file:freemidi-mr-moonlight',
+      source: 'FreeMIDI',
+      title: 'Mr. Moonlight',
+      artist: 'The Beatles',
+      license: 'Not listed by source',
+      licenseUrl: null,
+      attribution: 'Artist listed: The Beatles',
+      sourceUrl: 'https://freemidi.org/download3-1034-mr-moonlight-beatles',
+    }]
+    const needle = foldSearchText(query.trim())
+    return ok({ results: results.filter((item) => foldSearchText(`${item.title} ${item.artist}`).includes(needle)) })
+  },
   async add_link(url: string) {
     const id = /(?:youtu\.be\/|v=|shorts\/)([\w-]{11})/.exec(url)?.[1]
     if (!id) return fail('invalid_url', "That isn't a YouTube video link.", 'Copy the link from the video page, like youtube.com/watch?v=…')
@@ -429,7 +613,7 @@ export const mockHost = {
     entries.unshift(entry)
     return ok({ entry })
   },
-  import_midi_result(resultId: string) {
+  import_midi_result(resultId: string, allowUnknownLicense = false) {
     const results: MidiSearchResult[] = [
       {
         id: 'commons:mock-fur-elise', provider: 'commons', source: 'Wikimedia Commons', title: 'Für Elise, WoO 59',
@@ -453,20 +637,41 @@ export const mockHost = {
         attribution: 'Creator: Guido von Arezzo',
         sourceUrl: 'https://archive.org/details/guido-von-arezzo-ut-queant-laxis',
       },
+      {
+        id: 'bitmidi:mock-1', provider: 'bitmidi', source: 'BitMidi',
+        dedupeKey: 'mock-file:bitmidi-lunar-waltz', title: 'Lunar Waltz', artist: null,
+        license: 'Not listed by source', licenseUrl: null, attribution: 'Not listed by source',
+        sourceUrl: 'https://bitmidi.com/lunar-waltz',
+      },
+      {
+        id: 'freemidi:1034', provider: 'freemidi', source: 'FreeMIDI',
+        dedupeKey: 'mock-file:freemidi-mr-moonlight', title: 'Mr. Moonlight', artist: 'The Beatles',
+        license: 'Not listed by source', licenseUrl: null, attribution: 'Artist listed: The Beatles',
+        sourceUrl: 'https://freemidi.org/download3-1034-mr-moonlight-beatles',
+      },
     ]
     const result = results.find((item) => item.id === resultId)
     if (!result) return fail('invalid_file', 'Search for this MIDI again before importing it.')
+    if ((result.provider === 'bitmidi' || result.provider === 'freemidi') && allowUnknownLicense !== true)
+      return fail('invalid_file', 'Confirm that you have permission to use this file before importing it.')
     const entry: Entry = {
       id: `s${seq++}`, title: result.title, artist: result.artist, thumbnail: null, source: 'midi',
       parts: ['Piano'], recording: false, duration: 180, createdAt: ago(0), practicedAt: null,
       outdated: false, transcriptionModel: null, separationMethod: null, position: null, folders: [],
       sourceUrl: result.sourceUrl, license: result.license, attribution: result.attribution,
+      provider: result.source,
     }
     entries.unshift(entry)
     return ok({ entry })
   },
-  list_library: () => ok({ entries: [...entries].sort((a, b) => (b.practicedAt ?? b.createdAt).localeCompare(a.practicedAt ?? a.createdAt)) }),
-  list_folders: () => (recount(), ok({ folders: folders.map((folder) => ({ ...folder })) })),
+  list_library: () => ok({ entries: readReleaseUpdateFixtureArray<Entry>('libraryEntries')
+    ?? [...entries].sort((a, b) => (b.practicedAt ?? b.createdAt).localeCompare(a.practicedAt ?? a.createdAt)) }),
+  list_folders: () => {
+    const fixtureFolders = readReleaseUpdateFixtureArray<Folder>('folderEntries')
+    return fixtureFolders
+      ? ok({ folders: fixtureFolders })
+      : (recount(), ok({ folders: folders.map((folder) => ({ ...folder })) }))
+  },
   create_folder(name: string) {
     name = name.trim()
     if (!name || name.length > 60) return fail('invalid_folder_name', 'Folder names must be between 1 and 60 characters.', 'Use a shorter name.')
@@ -498,7 +703,8 @@ export const mockHost = {
     recount()
     return ok({})
   },
-  list_queue: () => ok({ jobs: visible().map((j) => ({ ...j })) }),
+  list_queue: () => ok({ jobs: readReleaseUpdateFixtureArray<QueueJob>('queueJobs')
+    ?? visible().map((j) => ({ ...j })) }),
   resource_usage: () => ok({ usage: visible().some((j) => j.status === 'running')
     ? { cpu: null, ramBytes: null, gpu: null, npu: null } : null }),
   get_job: (id: string) => (find(id) ? ok({ job: { ...find(id)! } }) : fail('not_found', 'That job no longer exists.')),
@@ -550,6 +756,23 @@ export const mockHost = {
     ] : undefined
     return ok({ entry, song: score(entry), artifacts: {}, stems })
   },
+  save_playability(id: string, result: PlayabilitySaveRequest) {
+    const entry = entries.find((item) => item.id === id)
+    if (!entry) return fail('song_not_found', 'This song could not be found.')
+    const song = score(entry)
+    song.playability = {
+      version: result.version,
+      parts: Object.fromEntries(Object.entries(result.parts).map(([key, part]) =>
+        [key, { sourceSignature: part.sourceSignature, notes: part.notes, summary: part.summary }])),
+      ...(result.drums ? { drums: {
+        sourceSignature: result.drums.sourceSignature,
+        hits: result.drums.hits,
+        summary: result.drums.summary,
+        trackSummaries: result.drums.trackSummaries,
+      } } : {}),
+    }
+    return ok({})
+  },
   delete_score_track(id: string, trackId: string) {
     const entry = entries.find((item) => item.id === id)
     if (!entry) return fail('song_not_found', 'This song could not be found.')
@@ -560,8 +783,83 @@ export const mockHost = {
     if (track.instrument === 'piano') song.piano = []
     if (track.instrument === 'drums') song.drums = []
     if (track.instrument === 'vocals') song.vocals = []
+    if (track.instrument === 'other') {
+      song.instrumentNotes = Object.fromEntries(
+        Object.entries(song.instrumentNotes ?? {}).filter(([ownerId]) => ownerId !== trackId),
+      )
+    }
     entry.parts = song.tracks.filter((item) => item.group !== 'creative').map((item) => item.name)
     if (entry.position?.trackId === trackId) entry.position.trackId = song.tracks[0]?.id ?? ''
+    return this.open_song(id)
+  },
+  change_score_track_instrument(id: string, trackId: string, gmProgram: number) {
+    if (typeof gmProgram !== 'number' || !Number.isInteger(gmProgram) || gmProgram < 0 || gmProgram >= 120) {
+      return fail('invalid_score_track_instrument', 'Choose a supported pitched instrument.')
+    }
+    const entry = entries.find((item) => item.id === id)
+    if (!entry) return fail('song_not_found', 'This song could not be found.')
+    const song = score(entry)
+    const matches = song.tracks.filter((item) => item.id === trackId)
+    if (matches.length > 1) return fail('score_track_instrument_ambiguous', 'This score does not identify which track to change.')
+    const track = matches[0]
+    if (!track || track.group === 'creative') {
+      return fail('score_track_not_found', 'This transcribed score track could not be found.')
+    }
+    if (track.instrument !== 'piano' && track.instrument !== 'vocals' && track.instrument !== 'other') {
+      return fail('score_track_instrument_not_editable', 'Only saved transcribed pitched tracks can have their instrument changed.')
+    }
+    const instrumentNotes = song.instrumentNotes ?? {}
+    let selectedEvents: ((typeof song.piano)[number] | (typeof song.vocals)[number])[] = []
+    let remainingEvents: typeof selectedEvents = []
+    if (track.instrument === 'other') {
+      selectedEvents = instrumentNotes[trackId]
+      if (!Array.isArray(selectedEvents) || selectedEvents.some((note) => !note || typeof note !== 'object' ||
+        (Object.hasOwn(note, 'trackId') && note.trackId == null) || (note.trackId != null && note.trackId !== trackId))) {
+        return fail('score_track_instrument_ambiguous', 'This score does not identify which notes belong to this track.')
+      }
+    } else {
+      const source = track.instrument === 'piano' ? song.piano : song.vocals
+      const sameInstrument = song.tracks.filter((item) => item.group !== 'creative' && item.instrument === track.instrument)
+      if (!Array.isArray(source) || new Set(sameInstrument.map((item) => item.id)).size !== sameInstrument.length ||
+          Object.hasOwn(instrumentNotes, trackId)) {
+        return fail('score_track_instrument_ambiguous', 'This score does not identify which notes belong to this track.')
+      }
+      for (const note of source) {
+        if (!note || typeof note !== 'object') {
+          return fail('score_track_instrument_ambiguous', 'This score does not identify which notes belong to this track.')
+        }
+        const ownerId = note.trackId
+        if (ownerId == null) {
+          if ('trackId' in note || sameInstrument.length !== 1) {
+            return fail('score_track_instrument_ambiguous', 'This score does not identify which notes belong to this track.')
+          }
+          selectedEvents.push(note)
+        } else if (ownerId === trackId) selectedEvents.push(note)
+        else if (sameInstrument.some((item) => item.id === ownerId)) remainingEvents.push(note)
+        else return fail('score_track_instrument_ambiguous', 'This score does not identify which notes belong to this track.')
+      }
+    }
+    for (const [ownerId, notes] of Object.entries(instrumentNotes)) {
+      if (!Array.isArray(notes) || notes.some((note) => !note || typeof note !== 'object' ||
+          (Object.hasOwn(note, 'trackId') && note.trackId == null) ||
+          (note.trackId != null && note.trackId !== ownerId)) ||
+          (ownerId !== trackId && notes.some((note) => note.trackId === trackId))) {
+        return fail('score_track_instrument_ambiguous', 'This score does not identify which notes belong to this track.')
+      }
+    }
+    if (track.instrument !== 'other') song[track.instrument] = remainingEvents
+    const correction = track.instrumentCorrection ?? {
+      detectedName: track.name,
+      detectedInstrument: track.instrument,
+      detectedGmProgram: track.gmProgram ?? null,
+      sourceInstrument: track.sourceInstrument ?? null,
+    }
+    track.instrumentCorrection = { ...correction, gmProgram }
+    track.gmProgram = gmProgram
+    track.name = gmInstrumentName(gmProgram)!
+    track.instrument = 'other'
+    song.instrumentNotes = { ...instrumentNotes, [trackId]: selectedEvents }
+    entry.parts = song.tracks.filter((item) => item.group !== 'creative').map((item) => item.name)
     return this.open_song(id)
   },
   save_position(id: string, position: Entry['position']) {

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from mizan import cloud, cloud_auth, logging_setup
+from mizan import azure_cloud as cloud, cloud as cloud_facade, cloud_auth, logging_setup
 from mizan.api import Api
 from mizan.jobs import JobRunner, JobStore
 
@@ -38,9 +38,9 @@ def signed_in(monkeypatch):
                "scp": "user_impersonation", "exp": 2147483647}
     access = f"header.{base64.urlsafe_b64encode(json.dumps(subject).encode()).decode().rstrip('=')}.sig"
     monkeypatch.setattr(cloud, "token", lambda scope, tenant=None, expected_oid=None: access)
-    cloud.clear()
+    cloud_facade.clear()
     yield enable_log_analytics
-    cloud.clear()
+    cloud_facade.clear()
 
 
 def test_subscription_bridge_lists_signed_in_user_and_handles_failure(monkeypatch):
@@ -72,7 +72,8 @@ def test_log_analytics_api_forwards_explicit_consent(monkeypatch):
     finally:
         runner.close()
     assert calls == [True]
-    assert result == {"ok": True, "workspaceId": "/workspace", "location": "italynorth"}
+    assert result == {"ok": True, "workspaceId": "/workspace", "location": "italynorth",
+                      "provider": "azure", "providerName": "Azure"}
 
 
 def test_progress_bridge_can_be_polled_while_discovery_blocks(monkeypatch):
@@ -138,7 +139,7 @@ def test_build_cloud_worker_bridge_returns_only_pinned_image_and_digest(monkeypa
     runner = JobRunner(JobStore(), pipeline=lambda *args: {})
     try:
         assert Api(runner).build_cloud_worker() == {
-            "ok": True, "image": image, "digest": digest}
+            "ok": True, "image": image, "digest": digest, "provider": "azure"}
     finally:
         runner.close()
 
@@ -207,15 +208,119 @@ def test_credential_accepts_default_chain_but_excludes_interactive_providers(mon
 
 
 def test_credential_failure_does_not_claim_user_is_signed_out(monkeypatch):
-    class SlowCredential:
+    class FailedCredential:
         def get_token(self, scope, **kwargs):
             raise TimeoutError("Private Azure provider details")
 
-    monkeypatch.setattr(cloud_auth, "_credential", SlowCredential())
+    retry_calls = []
+    def retry_credential():
+        retry_calls.append(True)
+        return FailedCredential()
+
+    monkeypatch.setattr(cloud_auth, "_credential", FailedCredential())
+    monkeypatch.setattr(cloud_auth, "_tokens", {})
+    monkeypatch.setattr(cloud_auth, "_new_credential", retry_credential)
     with pytest.raises(cloud_auth.AzureSignInError, match="Azure token request failed") as failure:
         cloud_auth.token(cloud_auth.ARM_SCOPE)
     assert "Private Azure provider details" not in str(failure.value)
+    assert len(retry_calls) == 1
+
+
+def test_pinned_credential_failure_retries_with_fresh_chain(monkeypatch):
+    from types import SimpleNamespace
+
+    tenant = CONFIG["tenantId"]
+    oid = "dddddddd-dddd-dddd-dddd-dddddddddddd"
+    payload = {"tid": tenant, "oid": oid, "scp": "user_impersonation",
+               "exp": int(time.time()) + 3600}
+    encoded = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+    access = f"header.{encoded}.signature"
+
+    class FailedCredential:
+        calls = 0
+
+        def get_token(self, scope, **kwargs):
+            self.calls += 1
+            assert scope == cloud_auth.ARM_SCOPE and kwargs["tenant_id"] == tenant
+            raise TimeoutError("Private Azure provider details")
+
+    class ReplacementCredential:
+        calls = 0
+
+        def get_token(self, scope, **kwargs):
+            self.calls += 1
+            assert scope == cloud_auth.ARM_SCOPE and kwargs["tenant_id"] == tenant
+            return SimpleNamespace(token=access)
+
+    original = FailedCredential()
+    replacement = ReplacementCredential()
+    factory_calls = []
+    monkeypatch.setattr(cloud_auth, "_credential", original)
+    monkeypatch.setattr(cloud_auth, "_tokens", {("stale", tenant): ("stale", float("inf"))})
+    monkeypatch.setattr(cloud_auth, "_new_credential",
+                        lambda: factory_calls.append(True) or replacement)
+
+    assert cloud_auth.token(cloud_auth.ARM_SCOPE, tenant, oid) == access
+    assert original.calls == replacement.calls == 1
+    assert factory_calls == [True]
+    assert cloud_auth._credential is replacement
+    assert ("stale", tenant) not in cloud_auth._tokens
+
+
+def test_new_credential_failure_does_not_retry_again(monkeypatch):
+    class FailedCredential:
+        calls = 0
+
+        def get_token(self, scope, **kwargs):
+            self.calls += 1
+            raise TimeoutError("Private Azure provider details")
+
+    credential = FailedCredential()
+    factory_calls = []
     monkeypatch.setattr(cloud_auth, "_credential", None)
+    monkeypatch.setattr(cloud_auth, "_tokens", {})
+    monkeypatch.setattr(cloud_auth, "_new_credential",
+                        lambda: factory_calls.append(True) or credential)
+
+    with pytest.raises(cloud_auth.AzureSignInError, match="Azure token request failed"):
+        cloud_auth.token(cloud_auth.ARM_SCOPE)
+    assert credential.calls == 1
+    assert factory_calls == [True]
+
+
+@pytest.mark.parametrize(
+    ("token_tenant", "token_oid", "message"),
+    [
+        ("22222222-2222-2222-2222-222222222222",
+         "dddddddd-dddd-dddd-dddd-dddddddddddd", "selected subscription tenant"),
+        (CONFIG["tenantId"],
+         "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee", "credentials changed"),
+    ],
+)
+def test_retried_credential_still_checks_identity(monkeypatch, token_tenant, token_oid, message):
+    from types import SimpleNamespace
+
+    payload = {"tid": token_tenant, "oid": token_oid, "scp": "user_impersonation",
+               "exp": int(time.time()) + 3600}
+    encoded = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+    access = f"header.{encoded}.signature"
+
+    class FailedCredential:
+        def get_token(self, scope, **kwargs):
+            raise TimeoutError("Private Azure provider details")
+
+    class ReplacementCredential:
+        def get_token(self, scope, **kwargs):
+            return SimpleNamespace(token=access)
+
+    tenant = CONFIG["tenantId"]
+    monkeypatch.setattr(cloud_auth, "_credential", FailedCredential())
+    monkeypatch.setattr(cloud_auth, "_tokens", {})
+    monkeypatch.setattr(cloud_auth, "_new_credential", ReplacementCredential)
+
+    with pytest.raises(cloud_auth.AzureSignInError, match=message):
+        cloud_auth.token(cloud_auth.ARM_SCOPE, tenant, "dddddddd-dddd-dddd-dddd-dddddddddddd")
+    assert (cloud_auth.ARM_SCOPE, tenant) not in cloud_auth._tokens
 
 
 def test_azure_cli_token_reused_until_expiry_without_skipping_identity_check(monkeypatch):
@@ -256,11 +361,13 @@ def test_configure_rejects_sp_secrets_and_foreign_subscriptions(signed_in):
     assert "config" not in cloud.status()
     saved = cloud.configure({key: value for key, value in SETUP.items() if key != "tenantId"})
     assert saved["config"] == {
-        **SETUP, "subnetResourceId": "", "vnetCidr": "10.42.0.0/16", "subnetCidr": "10.42.0.0/23"}
+        **SETUP, "provider": "azure", "subnetResourceId": "",
+        "vnetCidr": "10.42.0.0/16", "subnetCidr": "10.42.0.0/23"}
     assert not saved["prepared"] and not saved["configured"]
     assert "private-secret" not in cloud._setting("cloud_config")
     assert "userObjectId" in cloud._setting("cloud_config")
     assert "userObjectId" not in saved["config"]
+    assert json.loads(cloud._setting("cloud_config"))["provider"] == "azure"
     with pytest.raises(cloud.CloudError, match="not complete"):
         cloud.set_mode("cloud")
 
@@ -1792,6 +1899,7 @@ def test_existing_pilot_needs_valid_secret_binding_and_never_overwrites(signed_i
             "workloadProfileName": cloud.GPU_PROFILE,
             "configuration": {"triggerType": "Manual", "secrets": []},
             "template": {"containers": [{
+                "name": "mizan-worker",
                 "image": tagged_image,
                 "resources": {"cpu": 2, "memory": "8Gi", "ephemeralStorage": ""},
                 "env": []}]},
@@ -1816,7 +1924,7 @@ def test_existing_pilot_needs_valid_secret_binding_and_never_overwrites(signed_i
 
     monkeypatch.setattr(cloud, "_Azure", Azure)
     monkeypatch.setattr(cloud, "_roles_ready", lambda *args: None)
-    with pytest.raises(cloud.CloudError, match="pinned image"):
+    with pytest.raises(cloud.CloudError, match="will not transfer a token"):
         cloud.finish(image, "hf_" + "s" * 40)
     assert not cloud.status()["jobCreated"]
     cloud._setting("cloud_reuse", "yes")
@@ -1828,11 +1936,10 @@ def test_existing_pilot_needs_valid_secret_binding_and_never_overwrites(signed_i
     with pytest.raises(cloud.CloudError, match="will not transfer a token"):
         cloud.finish(image, "hf_" + "s" * 40)
     result = cloud.finish(image, "")
-    assert result["jobCreated"]
+    assert result["requiresJobUpdateConsent"]
     assert job["properties"]["template"]["containers"][0]["image"] == tagged_image
-    assert (tagged_image.rsplit(":", 1)[-1], cloud.SUPPORTED_WORKER_DIGEST) in manifest_checks
-    assert cloud._setting("cloud_job_created") == image
-    assert json.loads(cloud._setting("cloud_job_resources")) == cloud.JOB_RESOURCES
+    assert manifest_checks == [(image.rsplit("@", 1)[-1], image.rsplit("@", 1)[-1])]
+    assert not cloud._setting("cloud_job_created")
 
 
 @pytest.mark.parametrize("resources", cloud.EXISTING_JOB_RESOURCES)
@@ -1850,18 +1957,27 @@ def test_finish_adopts_matching_pinned_job_without_reuse_or_token_read(signed_in
     environment = (f"/subscriptions/{CONFIG['subscriptionId']}/resourceGroups/rg-mizan"
                    "/providers/Microsoft.App/managedEnvironments/mizan-aca-env")
     job = {
-        "identity": {"userAssignedIdentities": {identity: {}}},
+        "identity": {"type": "UserAssigned", "userAssignedIdentities": {identity: {}}},
         "properties": {
             "environmentId": environment,
             "workloadProfileName": cloud.GPU_PROFILE,
             "configuration": {
                 "triggerType": "Manual",
                 "secrets": [{"name": "hf-token"}],
+                "registries": [{"server": f"{SETUP['registry']}.azurecr.io",
+                                "identity": identity}],
             },
             "template": {"containers": [{
+                "name": "mizan-worker",
                 "image": image,
                 "resources": {**resources, "ephemeralStorage": ""},
-                "env": [{"name": "HF_TOKEN", "secretRef": "hf-token"}],
+                "env": [
+                    {"name": "HF_TOKEN", "secretRef": "hf-token"},
+                    {"name": "AZURE_STORAGE_BLOB_URL",
+                     "value": f"https://{CONFIG['storageAccount']}.blob.core.windows.net"},
+                    {"name": "AZURE_STORAGE_CONTAINER", "value": CONFIG["container"]},
+                    {"name": "AZURE_CLIENT_ID", "value": "managed-client"},
+                ],
             }]},
         },
     }
@@ -1915,6 +2031,194 @@ def test_finish_adopts_matching_pinned_job_without_reuse_or_token_read(signed_in
     assert json.loads(cloud._setting("cloud_job_resources")) == resources
     assert not provider_calls
     assert requests and all(method == "GET" for method, _ in requests)
+
+
+def test_existing_gpu_job_update_requires_current_consent_and_preserves_other_settings(
+        signed_in, monkeypatch):
+    from mizan import hf_credentials
+
+    cloud.configure(SETUP)
+    cloud._setting("cloud_prepared", json.dumps(SETUP))
+    image = "mizanregistry.azurecr.io/mizan-aca-gpu@sha256:" + "a" * 64
+    cloud._setting("cloud_built_image", json.dumps({
+        "image": image, "sourceHash": cloud._worker_source()[1]}))
+    identity = (f"/subscriptions/{CONFIG['subscriptionId']}/resourceGroups/rg-mizan"
+                "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/mizan-job-identity")
+    old_identity = (f"/subscriptions/{CONFIG['subscriptionId']}/resourceGroups/rg-other"
+                    "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/mizan-job-identity")
+    environment = (f"/subscriptions/{CONFIG['subscriptionId']}/resourceGroups/rg-mizan"
+                   "/providers/Microsoft.App/managedEnvironments/mizan-aca-env")
+    job = {
+        "location": "italynorth",
+        "tags": {"owner": "mizan"},
+        "identity": {"type": "UserAssigned", "userAssignedIdentities": {old_identity: {}}},
+        "properties": {
+            "environmentId": environment + "-old",
+            "workloadProfileName": "old-profile",
+            "configuration": {
+                "triggerType": "Manual", "replicaTimeout": 7200,
+                "secrets": [{"name": "hf-token"}],
+                "registries": [
+                    {"server": "other.azurecr.io", "identity": old_identity},
+                    {"server": "mizanregistry.azurecr.io", "identity": old_identity},
+                ],
+            },
+            "template": {
+                "volumes": [{"name": "scratch", "storageType": "EmptyDir"}],
+                "containers": [{
+                    "name": "mizan-worker",
+                    "image": "mizanregistry.azurecr.io/mizan-aca-gpu:previous-pilot",
+                    "resources": {"cpu": 1, "memory": "4Gi"},
+                    "env": [
+                        {"name": "HF_TOKEN", "secretRef": "hf-token"},
+                        {"name": "AZURE_STORAGE_BLOB_URL", "value": "https://old.blob.core.windows.net"},
+                        {"name": "AZURE_STORAGE_CONTAINER", "value": "old"},
+                        {"name": "AZURE_CLIENT_ID", "value": "old-client"},
+                        {"name": "CUSTOM_SETTING", "value": "keep-me"},
+                    ],
+                }],
+            },
+        },
+    }
+    patches = []
+    manifest_checks = []
+    manifest_state = {"fail": False}
+
+    def verify_manifest(config, reference, digest):
+        manifest_checks.append((reference, digest))
+        if manifest_state["fail"]:
+            raise cloud.CloudError("The target image digest is no longer available in ACR.")
+
+    def merge_patch(target, patch):
+        for key, value in patch.items():
+            if isinstance(value, dict) and isinstance(target.get(key), dict):
+                merge_patch(target[key], value)
+            else:
+                target[key] = json.loads(json.dumps(value))
+
+    class Azure:
+        base = f"/subscriptions/{CONFIG['subscriptionId']}/resourceGroups/rg-mizan"
+
+        def __init__(self, config):
+            pass
+
+        def request(self, path, version, method="GET", body=None):
+            if "/Microsoft.ManagedIdentity/" in path:
+                return {"properties": {"clientId": "managed-client", "principalId": "managed-principal"}}
+            if "/managedEnvironments/" in path:
+                return {"properties": {"provisioningState": "Succeeded"}}
+            if "/Microsoft.App/jobs/" in path:
+                if method == "PATCH":
+                    patches.append(body)
+                    merge_patch(job, body)
+                return json.loads(json.dumps(job))
+            return None
+
+        def create(self, *args, **kwargs):
+            pytest.fail("An existing GPU Job must be patched only after approval, never recreated")
+
+    monkeypatch.setattr(cloud, "_Azure", Azure)
+    monkeypatch.setattr(cloud, "_roles_ready", lambda *args: None)
+    monkeypatch.setattr(cloud, "_registry_manifest", verify_manifest)
+    monkeypatch.setattr(hf_credentials, "get_hf_token",
+                        lambda: pytest.fail("Updating an existing Job must not read or transfer a token"))
+    runner = JobRunner(JobStore(), pipeline=lambda *args: {})
+    try:
+        api = Api(runner)
+        preview = api.finish_cloud(image, False, "azure")
+        assert preview["requiresJobUpdateConsent"]
+        assert preview["jobUpdate"]["changes"]
+        assert not patches
+        assert manifest_checks == [(image.rsplit("@", 1)[-1], image.rsplit("@", 1)[-1])]
+        identity_change = next(
+            change for change in preview["jobUpdate"]["changes"]
+            if change["field"] == "Managed identity")
+        assert old_identity in identity_change["current"]
+        assert identity in identity_change["target"]
+
+        confirmation = preview["jobUpdate"]["confirmationId"]
+        job["properties"]["environmentId"] += "-changed-after-review"
+        stale = api.finish_cloud(image, False, "azure", True, confirmation)
+        assert stale["ok"] is False
+        assert "changed after review" in stale["error"]["message"]
+        assert not patches
+        job["properties"]["environmentId"] = environment + "-old"
+
+        manifest_state["fail"] = True
+        unavailable = api.finish_cloud(image, False, "azure", True, confirmation)
+        assert unavailable["ok"] is False
+        assert "no longer available in ACR" in unavailable["error"]["message"]
+        assert not patches
+        manifest_state["fail"] = False
+
+        result = api.finish_cloud(image, False, "azure", True, confirmation)
+    finally:
+        runner.close()
+
+    assert result["jobCreated"] and not result["configured"]
+    assert len(patches) == 1
+    assert set(patches[0]) == {"identity", "properties"}
+    assert "secrets" not in patches[0]["properties"].get("configuration", {})
+    assert patches[0]["properties"]["configuration"]["registries"][0] == {
+        "server": "other.azurecr.io", "identity": old_identity}
+    assert job["properties"]["template"]["containers"][0]["image"] == image
+    assert job["properties"]["environmentId"] == environment
+    assert job["properties"]["workloadProfileName"] == cloud.GPU_PROFILE
+    assert job["properties"]["template"]["containers"][0]["resources"] == cloud.JOB_RESOURCES
+    assert job["identity"]["userAssignedIdentities"][identity] == {}
+    assert job["properties"]["configuration"]["secrets"] == [{"name": "hf-token"}]
+    assert {"name": "HF_TOKEN", "secretRef": "hf-token"} in job["properties"]["template"]["containers"][0]["env"]
+    assert {"name": "CUSTOM_SETTING", "value": "keep-me"} in job["properties"]["template"]["containers"][0]["env"]
+    assert job["properties"]["template"]["volumes"] == [{"name": "scratch", "storageType": "EmptyDir"}]
+    assert job["tags"] == {"owner": "mizan"}
+    assert patches[0]["properties"]["template"]["containers"][0]["env"]
+    assert all(item.get("name") != "hf-token" for item in patches[0]["properties"].get(
+        "configuration", {}).get("secrets", []))
+    assert cloud._setting("cloud_job_created") == image
+
+
+def test_job_update_plan_does_not_duplicate_case_insensitive_existing_identity():
+    identity = (f"/subscriptions/{CONFIG['subscriptionId']}/resourceGroups/rg-mizan"
+                "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/mizan-job-identity")
+    existing_identity = identity.replace("resourceGroups", "resourcegroups")
+    environment = (f"/subscriptions/{CONFIG['subscriptionId']}/resourceGroups/rg-mizan"
+                   "/providers/Microsoft.App/managedEnvironments/mizan-aca-env")
+    image = "mizanregistry.azurecr.io/mizan-aca-gpu@sha256:" + "a" * 64
+    previous = {
+        "identity": {
+            "type": "UserAssigned",
+            "userAssignedIdentities": {existing_identity: {}},
+        },
+        "properties": {
+            "environmentId": environment,
+            "workloadProfileName": cloud.GPU_PROFILE,
+            "configuration": {
+                "triggerType": "Manual",
+                "secrets": [{"name": "hf-token"}],
+                "registries": [{"server": "mizanregistry.azurecr.io", "identity": identity}],
+            },
+            "template": {
+                "containers": [{
+                    "name": "mizan-worker",
+                    "image": image,
+                    "resources": cloud.JOB_RESOURCES,
+                    "env": [
+                        {"name": "HF_TOKEN", "secretRef": "hf-token"},
+                        {"name": "AZURE_STORAGE_BLOB_URL",
+                         "value": "https://mizanblob.blob.core.windows.net"},
+                        {"name": "AZURE_STORAGE_CONTAINER", "value": "jobs"},
+                        {"name": "AZURE_CLIENT_ID", "value": "managed-client"},
+                    ],
+                }],
+            },
+        },
+    }
+
+    plan = cloud._job_update_plan(
+        CONFIG["jobName"], previous, image, environment, identity, "managed-client", SETUP)
+
+    assert plan["changes"] == []
+    assert plan["patch"] == {}
 
 
 def test_job_resources_match_azure_empty_ephemeral_storage_only():
@@ -2021,7 +2325,8 @@ def test_import_copies_untagged_pinned_manifest_and_verifies_identity(signed_in,
         runner.close()
     assert result == {"ok": True, "image": "mizanregistry.azurecr.io/mizan-aca-gpu@"
                       + cloud.SUPPORTED_WORKER_DIGEST,
-                      "digest": cloud.SUPPORTED_WORKER_DIGEST, "verified": True}
+                      "digest": cloud.SUPPORTED_WORKER_DIGEST, "verified": True,
+                      "provider": "azure", "providerName": "Azure"}
     imported = next(body for method, path, version, body in calls if method == "POST")
     assert imported == {
         "source": {"registryUri": "registry.example.com",
@@ -2108,7 +2413,8 @@ def test_build_bundles_exact_worker_and_pins_actual_acr_digest(signed_in, monkey
             assert cloud.setup_progress()["stage"] == "upload"
             assert cloud.setup_progress()["completed"] == 1
             with tarfile.open(fileobj=BytesIO(request.data), mode="r:gz") as archive:
-                assert {entry.name for entry in archive} == {"Dockerfile", "worker.py"}
+                assert {entry.name for entry in archive} == {
+                    "Dockerfile", "worker.py", "storage.py", "LICENSE"}
                 for name, content in cloud._worker_source()[0].items():
                     assert archive.extractfile(name).read() == content
             return BytesIO(b"")
@@ -2267,6 +2573,16 @@ def test_worker_image_resume_requires_selected_registry_and_current_source(signe
     assert cloud.status()["workerImage"] is None
 
 
+def test_azure_build_record_accepts_legacy_worker_source_hash(signed_in):
+    cloud.configure(SETUP)
+    image = "mizanregistry.azurecr.io/mizan-aca-gpu@sha256:" + "a" * 64
+    cloud._setting("cloud_built_image", json.dumps({
+        "image": image, "sourceHash": cloud.LEGACY_AZURE_SOURCE_HASH}))
+
+    assert cloud.status()["workerImage"] == image
+    assert cloud._image_digest(SETUP, image) == "sha256:" + "a" * 64
+
+
 def test_private_blob_preflight_uses_current_user(signed_in, monkeypatch):
     from contextlib import nullcontext
     from mizan import cloud_transport
@@ -2376,6 +2692,27 @@ def test_cloud_selection_returns_saved_snapshot_without_live_readiness(signed_in
     assert result["configured"] is False
     assert "userObjectId" not in result["config"]
     assert cloud._setting("processing_mode") == "cloud"
+
+
+def test_new_worker_image_keeps_registered_job_available_for_review(signed_in, monkeypatch):
+    config = {**SETUP, "userObjectId": "dddddddd-dddd-dddd-dddd-dddddddddddd"}
+    old_image = f"{SETUP['registry']}.azurecr.io/mizan-aca-gpu@sha256:" + "a" * 64
+    new_image = f"{SETUP['registry']}.azurecr.io/mizan-aca-gpu@sha256:" + "b" * 64
+    cloud._setting("cloud_config", json.dumps(config))
+    cloud._setting("cloud_prepared", json.dumps(config))
+    cloud._setting("cloud_environment_ready", "yes")
+    cloud._setting("cloud_job_created", old_image)
+    cloud._setting("cloud_job_resources", json.dumps(cloud.JOB_RESOURCES))
+    cloud._setting("cloud_built_image", json.dumps({
+        "image": new_image, "sourceHash": cloud._worker_source()[1]}))
+    monkeypatch.setattr(cloud, "_job_capabilities", lambda *_args: None)
+
+    result = cloud.status()
+
+    assert result["jobCreated"]
+    assert result["workerImage"] == new_image
+    assert not result["configured"]
+    assert "newer worker image is built" in result["issue"]
 
 
 def test_local_selection_succeeds_with_malformed_saved_cloud_config():

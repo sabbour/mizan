@@ -148,9 +148,33 @@ def test_retry_starts_a_fresh_timed_attempt_without_losing_cloud_mode():
                 "stageMessage", "activeStage", "diagnostics"} & retried["details"].keys()
 
 
+def test_retry_retains_provider_and_queued_resource_target():
+    from mizan import cloud
+
+    target = {"version": 1, "provider": "gcp",
+              "settings": {"projectId": "original-project", "region": "us-central1"}}
+    store = JobStore()
+    job = store.create("aB_12-cD345", URL, "piano", "test",
+                       processing_mode="cloud", cloud_provider="gcp", cloud_target=target)
+    store.update(job["id"], status="failed")
+    cloud._setting("cloud_provider", "aws")
+    observed = []
+    runner = JobRunner(store, lambda current, _report, _cancelled: (
+        observed.append((current["details"]["cloudProvider"],
+                        current["details"]["cloudTarget"])) or {}))
+    try:
+        retried = runner.retry(job["id"])
+        assert queue_job(retried)["cloudProviderName"] == "Google Cloud"
+        assert retried["details"]["cloudTarget"] == target
+        assert wait_for(store, job["id"], "done")["details"]["cloudTarget"] == target
+        assert observed == [("gcp", target)]
+    finally:
+        runner.close()
+
+
 def test_new_redo_and_mode_checks_do_not_reset_active_cloud_job(monkeypatch):
     import json
-    from mizan import cloud
+    from mizan import azure_cloud, cloud
     from mizan.api import Api
 
     entered, release = Event(), Event()
@@ -166,7 +190,7 @@ def test_new_redo_and_mode_checks_do_not_reset_active_cloud_job(monkeypatch):
         "environment": "mizan-env", "identity": "mizan-identity",
     }))
     cloud._setting("cloud_job_created", "synthetic-image")
-    monkeypatch.setattr(cloud, "_job_capabilities", lambda *_args: None)
+    monkeypatch.setattr(azure_cloud, "_job_capabilities", lambda *_args: None)
 
     def pipeline(job, report, cancelled):
         calls.append(job["id"])
@@ -281,6 +305,26 @@ def test_default_pipeline_surfaces_structured_failure(monkeypatch):
     try:
         job = runner.start(URL, "piano")
         assert wait_for(store, job["id"], "failed")["error_code"] == "model_failed"
+    finally:
+        runner.close()
+
+
+def test_local_retry_can_use_smaller_model_without_changing_saved_default(monkeypatch):
+    store = JobStore()
+    store.set_transcription_model("muscriptor-large")
+    failed = store.create("aB_12-cD345", URL, "auto", "test")
+    store.update(failed["id"], status="failed", error=ModelFailed("Inference timed out."))
+    checked = []
+    monkeypatch.setattr("mizan.engine.muscriptor.check_model_resources",
+                        lambda model: checked.append(model))
+    runner = JobRunner(store, pipeline=lambda *_args: None)
+    try:
+        retried = runner.retry(failed["id"], "muscriptor-small")
+        completed = wait_for(store, retried["id"], "done")
+
+        assert checked == ["muscriptor-small"]
+        assert completed["transcription_model"] == "muscriptor-small"
+        assert store.get_transcription_model() == "muscriptor-large"
     finally:
         runner.close()
 
