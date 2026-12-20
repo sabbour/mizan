@@ -472,6 +472,99 @@ def test_existing_database_migrates_folders_and_artist(tmp_path):
     assert {"folders", "folder_songs"} <= tables
 
 
+def test_startup_relocates_reprocessed_paths_for_api_open_and_is_idempotent():
+    store = LibraryStore()
+    directory = app_dir("cache") / "reprocessed-directory"
+    directory.mkdir()
+    analysis = directory / "analysis.json"
+    analysis.write_text(json.dumps({"title": "Moved song", "tracks": []}), encoding="utf-8")
+    midi = directory / "score.mid"
+    midi.write_bytes(b"moved midi")
+    old_analysis = r"C:\Users\OldName\AppData\Roaming\Mizan\CACHE\reprocessed-directory\analysis.json"
+    old_midi = r"C:\Users\OldName\AppData\Roaming\Mizan\CACHE\reprocessed-directory\score.mid"
+    store.create_import(
+        "Moved song", "midi", {"tracks": []},
+        {"analysis": old_analysis, "midi": old_midi}, "test", song_id="different-song-id",
+    )
+
+    runner = JobRunner(JobStore(), lambda job, report, cancelled: None)
+    try:
+        api = Api(runner)
+        opened = api.open_song("different-song-id")
+        assert opened["ok"] and opened["song"]["title"] == "Moved song"
+        assert opened["artifacts"]["midi"] == midi.as_uri()
+        entry = api._library.get("different-song-id")
+        assert entry["song_path"] == str(analysis)
+        assert entry["artifacts"] == {"analysis": str(analysis), "midi": str(midi)}
+        with sqlite3.connect(store.path) as connection:
+            first = connection.execute(
+                "SELECT song_path, artifacts FROM songs WHERE id = 'different-song-id'"
+            ).fetchone()
+        LibraryStore()
+        with sqlite3.connect(store.path) as connection:
+            second = connection.execute(
+                "SELECT song_path, artifacts FROM songs WHERE id = 'different-song-id'"
+            ).fetchone()
+        assert second == first
+    finally:
+        runner.close()
+
+
+def test_startup_keeps_valid_and_missing_paths_and_survives_malformed_artifacts(tmp_path):
+    database = tmp_path / "copied" / "mizan.db"
+    database.parent.mkdir()
+    cache = database.parent / "cache"
+    old_directory = tmp_path / "old" / "cache" / "shared-directory"
+    current_directory = cache / "shared-directory"
+    old_directory.mkdir(parents=True)
+    current_directory.mkdir(parents=True)
+    for name in ("analysis.json", "score.mid"):
+        (old_directory / name).write_bytes(b"old")
+        (current_directory / name).write_bytes(b"current")
+
+    store = LibraryStore(database)
+    valid = store.create_import(
+        "Valid old paths", "midi", {"tracks": []},
+        {"analysis": str(old_directory / "analysis.json"),
+         "midi": str(old_directory / "score.mid")}, "test", song_id="valid",
+    )
+    missing = store.create_import(
+        "Missing destination", "midi", {"tracks": []},
+        {"analysis": str(old_directory / "missing.json"),
+         "midi": str(old_directory / "missing.mid")}, "test", song_id="missing",
+    )
+    store.create_import(
+        "Malformed artifacts", "midi", {"tracks": []},
+        {"analysis": str(old_directory / "broken.json")}, "test", song_id="malformed",
+    )
+    repaired_broken = current_directory / "broken.json"
+    repaired_broken.write_bytes(b"broken")
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "UPDATE songs SET artifacts = '{broken' WHERE id = 'malformed'"
+        )
+
+    repaired = current_directory / "repair.json"
+    repaired.write_bytes(b"repair")
+    old_repair = str(old_directory / "repair.json")
+    store.create_import(
+        "Healthy repair", "midi", {"tracks": []},
+        {"analysis": old_repair}, "test", song_id="healthy",
+    )
+
+    LibraryStore(database)
+
+    assert store.get("valid") == valid
+    assert store.get("missing") == missing
+    assert store.get("healthy")["song_path"] == str(repaired)
+    assert store.get("healthy")["artifacts"] == {"analysis": str(repaired)}
+    with sqlite3.connect(database) as connection:
+        malformed = connection.execute(
+            "SELECT song_path, artifacts FROM songs WHERE id = 'malformed'"
+        ).fetchone()
+    assert malformed == (str(repaired_broken), "{broken")
+
+
 def test_folder_validation_and_atomic_membership_changes():
     api, runner = api_with_idle_runner()
     try:
@@ -527,6 +620,12 @@ def test_updating_transcription_preserves_folder_membership(tmp_path):
 def test_processing_metadata_migration_uses_only_matching_completed_analysis():
     jobs = JobStore()
     path = jobs.path
+    analysis = app_dir("cache") / "metadata-job" / "analysis.json"
+    analysis.parent.mkdir()
+    analysis.write_text("{}", encoding="utf-8")
+    old_analysis = (
+        r"C:\Users\OldName\AppData\Roaming\Mizan\cache\metadata-job\analysis.json"
+    )
     with sqlite3.connect(path) as connection:
         connection.execute("""
             CREATE TABLE songs (
@@ -536,20 +635,22 @@ def test_processing_metadata_migration_uses_only_matching_completed_analysis():
                 source_url TEXT, artifacts TEXT NOT NULL, song_path TEXT NOT NULL, tempo_map TEXT
             )
         """)
-        for song_id, analysis in (("matched", "matched.json"), ("unknown", "unknown.json")):
+        for song_id, saved_path in (("matched", old_analysis), ("unknown", "unknown.json")):
             connection.execute("""
                 INSERT INTO songs (id, title, source, parts, recording, created_at,
                                    pipeline_version, artifacts, song_path)
-                VALUES (?, ?, 'youtube', '[]', 1, 'today', 'v1', '{}', ?)
-            """, (song_id, song_id, analysis))
+                VALUES (?, ?, 'youtube', '[]', 1, 'today', 'v1', ?, ?)
+            """, (song_id, song_id, json.dumps({"analysis": saved_path}), saved_path))
     queued = jobs.create("aB_12-cD345", URL, "auto", "v1", reuse=False)
     jobs.update(queued["id"], status="done", details={
-        "artifacts": {"analysis": "matched.json"},
+        "artifacts": {"analysis": old_analysis},
         "diagnostics": {"separate": {"method": "htdemucs-6s-onnx"}},
     })
     store = LibraryStore(path)
     assert store.get("matched")["transcription_model"] == "muscriptor-small"
     assert store.get("matched")["separation_method"] == "htdemucs-6s-onnx"
+    assert store.get("matched")["song_path"] == str(analysis)
+    assert store.get("matched")["artifacts"]["analysis"] == str(analysis)
     assert store.get("unknown")["transcription_model"] is None
     assert store.get("unknown")["separation_method"] is None
 

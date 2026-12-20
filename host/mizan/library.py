@@ -66,6 +66,7 @@ class LibraryStore:
                             WHERE source = 'youtube' AND song_path = ? AND transcription_model IS NULL
                         """, (job["transcription_model"],
                               (details.get("diagnostics") or {}).get("separate", {}).get("method"), analysis))
+            self._repair_cached_paths(connection)
             connection.execute("""
                 CREATE TABLE IF NOT EXISTS folders (
                     id TEXT PRIMARY KEY,
@@ -90,6 +91,49 @@ class LibraryStore:
                                     (a.casefold() > b.casefold()) - (a.casefold() < b.casefold()))
         connection.execute("PRAGMA foreign_keys = ON")
         return connection
+
+    def _repair_cached_paths(self, connection: sqlite3.Connection) -> None:
+        cache_root = (self.path.parent / "cache").resolve()
+
+        def relocate(value: Any) -> Any:
+            if not isinstance(value, str):
+                return value
+            try:
+                if Path(value).is_file():
+                    return value
+                parts = [part for part in value.replace("\\", "/").split("/") if part]
+                cache_indexes = [index for index, part in enumerate(parts)
+                                 if part.casefold() == "cache"]
+                if not cache_indexes or cache_indexes[-1] + 1 == len(parts):
+                    return value
+                candidate = cache_root.joinpath(*parts[cache_indexes[-1] + 1:]).resolve()
+                if candidate.is_relative_to(cache_root) and candidate.is_file():
+                    return str(candidate)
+            except (OSError, RuntimeError, ValueError):
+                pass
+            return value
+
+        rows = connection.execute("SELECT id, song_path, artifacts FROM songs").fetchall()
+        for row in rows:
+            song_path = relocate(row["song_path"])
+            artifacts_json = row["artifacts"]
+            try:
+                artifacts = json.loads(artifacts_json)
+            except (TypeError, ValueError):
+                artifacts = None
+            relocated_artifacts = (
+                {name: relocate(path) for name, path in artifacts.items()}
+                if isinstance(artifacts, dict) else artifacts
+            )
+            artifacts_changed = (
+                relocated_artifacts is not artifacts and relocated_artifacts != artifacts
+            )
+            if song_path != row["song_path"] or artifacts_changed:
+                connection.execute(
+                    "UPDATE songs SET song_path = ?, artifacts = ? WHERE id = ?",
+                    (song_path, json.dumps(relocated_artifacts) if artifacts_changed else artifacts_json,
+                     row["id"]),
+                )
 
     @staticmethod
     def _song(row) -> dict[str, Any]:
