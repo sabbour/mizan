@@ -22,6 +22,7 @@ const trackIcon = (track: Track, className: string) => {
 type Props = {
   tracks: Track[]
   stems: Stem[]
+  splitOnly?: boolean
   value: string
   onChange: (id: string) => void
   onDelete?: (id: string) => Promise<void>
@@ -37,7 +38,7 @@ type Props = {
 }
 
 export function TrackPicker({
-  tracks, stems, value, onChange, onDelete, onSaveInstrument, muted, onMute, solo, onSolo, volumes, onVolume, onSynthOnly, onOriginalOnly,
+  tracks, stems, splitOnly, value, onChange, onDelete, onSaveInstrument, muted, onMute, solo, onSolo, volumes, onVolume, onSynthOnly, onOriginalOnly,
 }: Props) {
   const [open, setOpen] = useState(false)
   const [deleting, setDeleting] = useState<string | null>(null)
@@ -204,7 +205,7 @@ export function TrackPicker({
             <span className="track-group-note">Draft score notes · deleting a score keeps its recording</span>
           </div>
           {!tracks.some((track) => track.group !== 'creative') &&
-            <p className="track-empty">No transcribed score is available; uncertain candidates may have been withheld.{stems.length ? ' You can still listen to the recording below.' : ''}</p>}
+            <p className="track-empty">{splitOnly ? 'No notes were transcribed. Listen to the original or separated audio below.' : `No transcribed score is available; uncertain candidates may have been withheld.${stems.length ? ' You can still listen to the recording below.' : ''}`}</p>}
           {tracks.map((track, index) => {
             const selected = track.id === current?.id
             const firstCreative = track.group === 'creative' && tracks[index - 1]?.group !== 'creative'

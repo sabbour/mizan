@@ -95,7 +95,7 @@ export function JobPanel({ job: j, jobs, onClose, onChange, onOpen }: Props) {
     lead = ahead.length ? wait > 0 ? `Starts in ${roughly(wait)}` : 'Waiting for earlier work' : 'Starts next'
     sub = `${place === 1 ? ahead.length ? 'Next after current job' : 'Next in line' : `${nth(place)} in line`}${j.eta ? ` · takes ${roughly(j.eta.seconds)}` : ''}`
   } else if (j.status === 'done') {
-    lead = decodingHeadline ?? 'Ready to practise'
+    lead = j.splitOnly ? 'Separated audio ready' : decodingHeadline ?? 'Ready to practise'
     sub = j.elapsedSeconds != null ? `Took ${took(j.elapsedSeconds)}` : 'Total time not recorded'
   } else if (j.status === 'failed') {
     lead = `Stopped while ${jobStageLabel(j).toLowerCase()}`
@@ -219,7 +219,7 @@ export function JobPanel({ job: j, jobs, onClose, onChange, onOpen }: Props) {
                     {(state === 'failed' || state === 'cancelled') && <X size={13} strokeWidth={2.6} />}
                   </span>
                   <span className="jp-step">{state === 'now' || state === 'failed' || state === 'cancelled'
-                    ? jobStageLabel(j) : STAGE_LABEL[s.name]}</span>
+                    ? jobStageLabel(j) : j.splitOnly && s.name === 'detect' ? 'Separating audio' : STAGE_LABEL[s.name]}</span>
                   <span className="jp-time num">
                     {state === 'done' && (s.seconds != null ? took(s.seconds) : 'Complete')}
                     {state === 'now' && `Running${stepPercent == null ? '' : ` · ${stepPercent}% step`}${stageElapsed == null ? '' : ` · ${took(stageElapsed)}`}`}
@@ -256,13 +256,13 @@ function FoundSoFar({ job: j }: { job: QueueJob }) {
       <h3 id="jp-found" className="jp-h3">
         {j.status === 'done' ? 'Found' : 'Found so far'}
       </h3>
-      {j.detected && <p className="jp-level-note">These bars show how loud each isolated recording is, not transcription progress. Mizan still checks piano and drums for notes when a bar reads 0%.</p>}
+      {j.detected && <p className="jp-level-note">{j.splitOnly ? 'These bars show how loud each isolated recording is. No notes were transcribed.' : 'These bars show how loud each isolated recording is, not transcription progress. Mizan still checks piano and drums for notes when a bar reads 0%.'}</p>}
       {!has && <p className="dim jp-none">Results show up here as each step finishes.</p>}
       {j.detected && (
         <dl className="jp-detect jp-reveal">
           {(['piano', 'drums', 'vocals'] as const).map((k) => (
             <div key={k}>
-              <dt>{k === 'piano' ? 'Piano' : k === 'vocals' ? 'Vocal melody' : 'Drums'}</dt>
+              <dt>{k === 'piano' ? 'Piano' : k === 'vocals' ? j.splitOnly ? 'Vocals' : 'Vocal melody' : 'Drums'}</dt>
               <dd>
                 <span className="meter" aria-hidden>
                   <span style={{ transform: `scaleX(${j.detected![k] ?? 0})` }} />

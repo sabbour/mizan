@@ -4,7 +4,7 @@ from threading import Event
 import pytest
 
 from mizan.api import queue_job
-from mizan.errors import ModelFailed
+from mizan.errors import MizanError, ModelFailed
 from mizan.jobs import JobRunner, JobStore, STAGES
 from mizan.paths import app_dir, home
 
@@ -81,6 +81,48 @@ def test_queue_transitions_and_single_worker():
         assert second_done["elapsedSeconds"] >= 0.05
         assert calls == [first["id"], second["id"]]
         assert JobStore().get(first["id"])["status"] == "done"
+    finally:
+        release.set()
+        runner.close()
+
+
+def test_split_jobs_deduplicate_separately_and_keep_mode_on_retry(monkeypatch):
+    from mizan import cloud
+    from mizan.engine import muscriptor
+    monkeypatch.setattr(cloud, "selected", lambda: True)
+    monkeypatch.setattr(cloud, "require_model", lambda *args, **kwargs: pytest.fail("Cloud model must not be selected"))
+    monkeypatch.setattr(muscriptor, "check_model_resources", lambda *args: pytest.fail("Model must not be checked"))
+    store = JobStore()
+    store.set_transcription_model("muscriptor-large")
+    entered, release = Event(), Event()
+
+    def processing(*_args):
+        entered.set()
+        release.wait(5)
+
+    runner = JobRunner(store, processing)
+    try:
+        split = runner.add_link(URL, split_only=True)
+        assert entered.wait(5)
+        assert split["details"]["splitOnly"] is True
+        assert split["details"].get("processingMode") is None
+        assert split["transcription_model"] == "muscriptor-small"
+        store.set_transcription_model("muscriptor-medium")
+        assert runner.add_link(URL, split_only=True)["id"] == split["id"]
+        normal = store.create("aB_12-cD345", URL, "auto", "test", processing_mode="cloud",
+                              transcription_model="muscriptor-medium")
+        assert normal["id"] != split["id"]
+        assert not normal["details"].get("splitOnly")
+        runner.cancel(split["id"])
+        release.set()
+        wait_for(store, split["id"], "cancelled")
+        with pytest.raises(MizanError, match="do not use a transcription model"):
+            store.retry(split["id"], "muscriptor-medium")
+        retried = runner.retry(split["id"])
+        assert retried["details"]["splitOnly"] is True
+        assert retried["details"].get("processingMode") is None
+        assert queue_job(retried)["transcriptionModel"] is None
+        assert queue_job(retried)["splitOnly"] is True
     finally:
         release.set()
         runner.close()

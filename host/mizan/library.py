@@ -189,6 +189,8 @@ class LibraryStore:
         timestamp = previous["created_at"] if previous else now()
         parts = [track["name"] for track in song.get("tracks", [])
                  if track.get("group") != "creative" and track.get("id") != "accompaniment"]
+        if song.get("splitOnly"):
+            parts = ["Separated audio"]
         separation = song.get("diagnostics", {}).get("separate", {}).get("method")
         values = (
             song_id, song.get("title") or metadata.get("title") or "Untitled",
@@ -199,7 +201,7 @@ class LibraryStore:
             pipeline_version, job["url"], json.dumps(artifacts), analysis,
             json.dumps(song.get("tempoMap")) if song.get("tempoMap") else None,
             metadata.get("channel") or metadata.get("uploader"),
-            job.get("transcription_model"), separation,
+            None if song.get("splitOnly") else job.get("transcription_model"), separation,
         )
         with closing(self._connect()) as connection, connection:
             connection.execute("""
@@ -789,5 +791,6 @@ def public_entry(entry: dict, pipeline_version: str) -> dict:
         "position": entry["position"], "folders": entry.get("folders", []),
         "outdated": entry["pipeline_version"] != pipeline_version,
         "transcriptionModel": entry["transcription_model"],
+        "splitOnly": entry["parts"] == ["Separated audio"],
         "separationMethod": entry["separation_method"],
     }

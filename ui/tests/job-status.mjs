@@ -4,7 +4,7 @@ import ts from 'typescript'
 
 const source = await readFile(new URL('../src/library/format.ts', import.meta.url), 'utf8')
 const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext } })
-const { instrumentStatus, activeAnalysis, analysisProgress, smallerCpuRetryModel } =
+const { instrumentStatus, activeAnalysis, analysisProgress, smallerCpuRetryModel, jobExecutionLabel, jobStageLabel } =
   await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
 const job = {
   status: 'running', stage: 'transcribe', detected: { piano: 0.46, drums: 0.14 },
@@ -45,4 +45,10 @@ assert.equal(smallerCpuRetryModel(timedOutLarge), 'muscriptor-small')
 assert.equal(smallerCpuRetryModel({ ...timedOutLarge, errorMessage: 'Checkpoint failed.' }), null)
 assert.equal(smallerCpuRetryModel({ ...timedOutLarge, processingMode: 'cloud' }), null)
 assert.equal(smallerCpuRetryModel({ ...timedOutLarge, transcriptionModel: 'muscriptor-small' }), null)
+const split = { ...job, kind: 'transcribe', splitOnly: true, transcriptionModel: null, stage: 'detect' }
+assert.equal(instrumentStatus(split, 'piano'), 'not requested; split only')
+assert.equal(instrumentStatus(split, 'vocals'), 'not requested; split only')
+assert.equal(jobExecutionLabel(split), 'Local · Split only')
+assert.equal(jobStageLabel(split), 'Separating audio')
+assert.equal(smallerCpuRetryModel({ ...timedOutLarge, splitOnly: true }), null)
 console.log('Job status: auto, explicit, weak, empty, interrupted, and legacy cases passed.')

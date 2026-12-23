@@ -205,25 +205,31 @@ class JobStore:
                kind: str = "transcribe", song_id: str | None = None,
                metadata: dict | None = None, reuse: bool = True,
                processing_mode: str = "local", transcription_model: str | None = None,
-               cloud_provider: str | None = None, cloud_target: dict | None = None) -> Job:
+               cloud_provider: str | None = None, cloud_target: dict | None = None,
+               split_only: bool = False) -> Job:
         with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             setting = connection.execute(
                 "SELECT value FROM settings WHERE key = 'transcription_model'").fetchone()
             model = transcription_model or (setting[0] if setting else "muscriptor-small")
-            if kind == "transcribe" and model not in TRANSCRIPTION_MODELS:
+            if type(split_only) is not bool:
+                raise MizanError("Split-only must be true or false.")
+            if split_only and kind != "transcribe":
+                raise MizanError("Split-only is available for YouTube transcription jobs.")
+            if kind == "transcribe" and not split_only and model not in TRANSCRIPTION_MODELS:
                 raise InvalidTranscriptionModel()
             if kind == "transcribe":
                 active = connection.execute("""
                     SELECT * FROM jobs WHERE video_id = ? AND instrument = ? AND kind = 'transcribe'
-                        AND transcription_model = ?
+                        AND (transcription_model = ? OR ? = 1)
+                        AND COALESCE(json_extract(details, '$.splitOnly'), 0) = ?
                         AND (song_id IS ? OR (song_id IS NULL AND ? IS NOT NULL))
                         AND status IN ('queued', 'running')
                         AND COALESCE(json_extract(details, '$.processingMode'), 'local') = ?
                         AND COALESCE(json_extract(details, '$.cloudProvider'), 'azure') = ?
                     ORDER BY (song_id IS NULL), created_at LIMIT 1
-                """, (video_id, instrument, model, song_id, song_id, processing_mode,
-                      cloud_provider if cloud_provider is not None else "azure")).fetchone()
+                    """, (video_id, instrument, model, int(split_only), int(split_only), song_id, song_id, processing_mode,
+                          cloud_provider if cloud_provider is not None else "azure")).fetchone()
                 if active is not None:
                     if song_id and not active["song_id"]:
                         connection.execute("UPDATE jobs SET song_id = ? WHERE id = ?", (song_id, active["id"]))
@@ -232,10 +238,11 @@ class JobStore:
             if reuse and processing_mode == "local" and kind == "transcribe" and instrument != "auto" and song_id is None:
                 cached = connection.execute("""
                     SELECT * FROM jobs WHERE video_id = ? AND instrument = ?
-                        AND pipeline_version = ? AND transcription_model = ? AND status = 'done'
+                        AND pipeline_version = ? AND (transcription_model = ? OR ? = 1) AND status = 'done'
+                        AND COALESCE(json_extract(details, '$.splitOnly'), 0) = ?
                         AND COALESCE(json_extract(details, '$.processingMode'), 'local') = 'local'
                     ORDER BY created_at DESC LIMIT 1
-                """, (video_id, instrument, version, model)).fetchone()
+                """, (video_id, instrument, version, model, int(split_only), int(split_only))).fetchone()
                 if cached is not None:
                     candidate = self._job(cached)
                     artifacts = candidate["details"].get("artifacts", {})
@@ -256,6 +263,8 @@ class JobStore:
             ).fetchone()[0]
             stage = "align" if kind == "align" else "inspect"
             details = {"attemptQueuedAt": timestamp}
+            if split_only:
+                details["splitOnly"] = True
             if metadata:
                 details["metadata"] = metadata
             if processing_mode == "cloud":
@@ -365,6 +374,8 @@ class JobStore:
         job = self.get(job_id)
         if job["status"] not in ("failed", "cancelled"):
             raise MizanError("Only failed or cancelled jobs can be retried.")
+        if (job["details"].get("splitOnly") and transcription_model is not None):
+            raise MizanError("Split-only jobs do not use a transcription model.")
         model = (_smaller_retry_model(job, transcription_model)
                  if transcription_model is not None else job["transcription_model"])
         with closing(self._connect()) as connection, connection:
@@ -423,8 +434,8 @@ class JobRunner:
         cloud = False
         cloud_provider = None
         cloud_target = None
-        model = self.store.get_transcription_model()
-        if kwargs.get("kind", "transcribe") == "transcribe":
+        model = "muscriptor-small" if kwargs.get("split_only") else self.store.get_transcription_model()
+        if kwargs.get("kind", "transcribe") == "transcribe" and not kwargs.get("split_only"):
             from .cloud import selected
             cloud = selected()
             if cloud:
@@ -454,10 +465,10 @@ class JobRunner:
             raise InvalidInstrument()
         return self._enqueue(video_id, url, instrument)
 
-    def add_link(self, url: str, metadata: dict | None = None) -> Job:
+    def add_link(self, url: str, metadata: dict | None = None, split_only: bool = False) -> Job:
         video_id = parse_video_id(url)
         canonical = f"https://www.youtube.com/watch?v={video_id}"
-        return self._enqueue(video_id, canonical, "auto", metadata=metadata, reuse=False)
+        return self._enqueue(video_id, canonical, "auto", metadata=metadata, reuse=False, split_only=split_only)
 
     def align(self, song_id: str, url: str, metadata: dict) -> Job:
         video_id = parse_video_id(url)
@@ -466,7 +477,7 @@ class JobRunner:
         return self._enqueue(video_id, canonical, "auto", kind="align", song_id=song_id,
                              metadata=metadata, reuse=False)
 
-    def reprocess(self, song_id: str) -> Job:
+    def reprocess(self, song_id: str, split_only: bool = False) -> Job:
         entry = self.library.get(song_id)
         if entry["source"] != "youtube" or not entry["source_url"]:
             raise MizanError("Only YouTube transcriptions can be reprocessed.")
@@ -474,7 +485,7 @@ class JobRunner:
         metadata = {"title": entry["title"], "thumbnail": entry["thumbnail"],
                     "duration": entry["duration"], "videoId": video_id, "source": entry["source_url"]}
         return self._enqueue(video_id, entry["source_url"], "auto", song_id=song_id,
-                             metadata=metadata, reuse=False)
+                             metadata=metadata, reuse=False, split_only=split_only)
 
     def cancel(self, job_id: str) -> Job:
         with self._condition:
@@ -494,7 +505,7 @@ class JobRunner:
 
     def retry(self, job_id: str, transcription_model: str | None = None) -> Job:
         job = self.store.get(job_id)
-        if job["kind"] == "transcribe":
+        if job["kind"] == "transcribe" and not job["details"].get("splitOnly"):
             if job["transcription_model"] not in TRANSCRIPTION_MODELS:
                 raise InvalidTranscriptionModel()
             if transcription_model is not None:
@@ -569,7 +580,7 @@ class JobRunner:
             if event.is_set() or queued["status"] != "queued":
                 return
             details = queued["details"]
-            if details.get("processingMode") == "cloud":
+            if details.get("processingMode") == "cloud" and not details.get("splitOnly"):
                 from .cloud import provider_for_job, validate_provider_target
                 try:
                     provider = provider_for_job(details.get("cloudProvider"))

@@ -527,9 +527,9 @@ export function Workspace({
                 <span className="dim num"> / {song.bars}</span>
               </span>
               {section && <span className="ws-section">{section.name}</span>}
-              <span className="num">
+              {!song.splitOnly && <span className="num">
                 <strong>{effectiveBpm}</strong> bpm{rate < 1 && <span className="dim"> · {Math.round(rate * 100)}%</span>}
-              </span>
+              </span>}
               {song.barMap && <span className="num" title={measures(song)[pos.bar - 1].status === 'explicit'
                 ? 'Imported time signature' : 'Estimated grouping; written signature is unverified'}>
                 {measures(song)[pos.bar - 1].numerator}/{measures(song)[pos.bar - 1].denominator}
@@ -552,6 +552,7 @@ export function Workspace({
         <TrackPicker
           tracks={tracks}
           stems={visibleStems}
+          splitOnly={song.splitOnly}
           value={track?.id ?? ''}
           onChange={setTrackId}
           onDelete={onDeleteTrack ? async (id) => {

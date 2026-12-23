@@ -176,17 +176,33 @@ def _reuse_stems(song_id: str, recording: Path, audio: Audio, directory: Path,
         return None
 
 
+def _split_only_song(title: str, url: str, audio: Audio, diagnostics: dict) -> dict:
+    bars = max(1, math.ceil(audio.duration * 2 / 4))
+    harmony = {
+        "bpm": 120, "beatsPerBar": 4, "beatUnit": 4, "bars": bars, "key": None,
+        "sections": [], "chords": [], "sectionEnergy": [], "warnings": [],
+        "timing": {"bpm": 120, "confidence": 0, "beatConfidence": 0, "phaseSeconds": 0,
+                   "times": [], "downbeats": [], "meterConfidence": 0},
+    }
+    song = build_song(title, url, audio.duration, harmony, [], [], diagnostics)
+    song.update(splitOnly=True, modelEvents=[], detectedInstrumentTracks=[], instrumentNotes={},
+                transcriptionQuality={}, transcribedInstruments=[], selectedInstruments=[])
+    song["warnings"].append("Split only: no notes, chords, or detected tempo were generated.")
+    return song
+
+
 def analyze_decoded(source: Path, directory: Path, *, title: str, url: str, instrument: str,
                     report, cancelled: Event, live_details: dict | None = None,
                     transcription_model: str = "muscriptor-small",
                     saved_recording: Path | None = None,
                     saved_song_id: str | None = None,
-                    cloud_result: dict | None = None) -> dict:
+                    cloud_result: dict | None = None, split_only: bool = False) -> dict:
     if instrument not in ("auto", "piano", "drums"):
         raise InvalidInstrument()
-    from .muscriptor import MODELS
-    if transcription_model not in MODELS:
-        raise InvalidTranscriptionModel()
+    if not split_only:
+        from .muscriptor import MODELS
+        if transcription_model not in MODELS:
+            raise InvalidTranscriptionModel()
     live = live_details if live_details is not None else {}
     diagnostics = live.setdefault("diagnostics", {})
     quality = {}
@@ -203,7 +219,7 @@ def analyze_decoded(source: Path, directory: Path, *, title: str, url: str, inst
     def separator_active(details):
         live["activeStage"] = {"name": "detect", **details}
         report("detect", 0)
-    parallel = cloud_result is None and cached_stems is None and _parallel_ram_safe(
+    parallel = not split_only and cloud_result is None and cached_stems is None and _parallel_ram_safe(
         transcription_model, audio.duration, audio.rate)
     mix_result = {}
     mix_progress = [0.0]
@@ -274,9 +290,9 @@ def analyze_decoded(source: Path, directory: Path, *, title: str, url: str, inst
     levels = stem_levels(audio, stems)
     peak_levels = stem_peak_levels(audio, stems)
     detected = detect_instruments(audio, stems)
-    selected = selected_instruments(detected) if instrument == "auto" else [instrument]
+    selected = [] if split_only else selected_instruments(detected) if instrument == "auto" else [instrument]
     if instrument == "auto":
-        if levels["vocals"] >= 0.01 and peak_levels["vocals"] >= 0.01:
+        if not split_only and levels["vocals"] >= 0.01 and peak_levels["vocals"] >= 0.01:
             selected.append("vocals")
         detected["vocals"] = levels["vocals"]
     live.update(detected=detected, selectedInstruments=selected)
@@ -311,6 +327,18 @@ def analyze_decoded(source: Path, directory: Path, *, title: str, url: str, inst
         **({"inferenceSeconds": separation_seconds} if cloud_result is None else {}),
     }
     report("separate", 1)
+    if split_only:
+        song = _split_only_song(title, url, audio, diagnostics)
+        song.update(detected=detected, stemLevels={"mix": 1.0, **levels}, stemPeakLevels=peak_levels,
+                    hiddenStems=hidden)
+        live["selectedInstruments"] = []
+        diagnostics["separate"]["hiddenStems"] = hidden
+        song["warnings"].extend(hidden.values())
+        song["warnings"] = list(dict.fromkeys([*live.get("warnings", []), *song["warnings"]]))
+        song["modelVersions"] = {"pipeline": VERSION,
+                                 "separation": separation.get("model", {}).get("version", separation["method"])}
+        live["warnings"] = song["warnings"]
+        return song
     started = time.perf_counter()
     report("transcribe", 0)
     piano, drums, vocals = [], [], []
@@ -560,9 +588,11 @@ def run_pipeline(job: dict, report, cancelled: Event) -> dict:
     if job["instrument"] not in ("auto", "piano", "drums"):
         raise InvalidInstrument()
     model = job.get("transcription_model", "muscriptor-small")
-    from .muscriptor import MODELS
-    if model not in MODELS:
-        raise InvalidTranscriptionModel()
+    split_only = (job.get("details") or {}).get("splitOnly") is True
+    if not split_only:
+        from .muscriptor import MODELS
+        if model not in MODELS:
+            raise InvalidTranscriptionModel()
     work = app_dir("tmp") / job["id"]
     destination = app_dir("cache") / job["id"]
     work.mkdir()
@@ -570,9 +600,9 @@ def run_pipeline(job: dict, report, cancelled: Event) -> dict:
     diagnostics = {}
     try:
         job["details"] = {**(job.get("details") or {}), "diagnostics": diagnostics}
-        cloud = job["details"].get("processingMode") == "cloud"
+        cloud = job["details"].get("processingMode") == "cloud" and not split_only
         started = time.perf_counter()
-        if not cloud:
+        if not cloud and not split_only:
             report("inspect", 0, message="Preparing transcription model")
             from .muscriptor import prepare_model
             prepare_model(model, cancelled, lambda value: report(
@@ -654,14 +684,15 @@ def run_pipeline(job: dict, report, cancelled: Event) -> dict:
                                live_details=job["details"],
                                transcription_model=model,
                                saved_recording=saved_recording, saved_song_id=job.get("song_id"),
-                               cloud_result=cloud_result)
+                               cloud_result=cloud_result, split_only=split_only)
         song["diagnostics"] = {**diagnostics, **song["diagnostics"]}
         song["warnings"] = warnings + song["warnings"]
         report("finalize", 0)
         started = time.perf_counter()
         for name in song["hiddenStems"]:
             (work / f"{name}.wav").unlink()
-        artifacts = {"analysis": "analysis.json", "midi": "score.mid", "musicxml": "score.musicxml", "original": "original.wav",
+        artifacts = {"analysis": "analysis.json", "original": "original.wav",
+                     **({} if split_only else {"midi": "score.mid", "musicxml": "score.musicxml"}),
                      "mix": "original.wav", **{name: f"{name}.wav" for name in
                                                ("vocals", "piano", "guitar", "bass", "drums", "other")
                                                if name not in song["hiddenStems"]},
@@ -678,7 +709,7 @@ def run_pipeline(job: dict, report, cancelled: Event) -> dict:
                    "transcribedInstruments": song["transcribedInstruments"],
                    "transcriptionQuality": song["transcriptionQuality"],
                    "found": job["details"].get("found", {}),
-                   "cacheable": (os.environ.get("MIZAN_BEATS", "auto") != "auto"
+                   "cacheable": (split_only or os.environ.get("MIZAN_BEATS", "auto") != "auto"
                                  or "beat-this" in song["diagnostics"]["chords"]["method"])}
         if cloud and "cloudElapsedSeconds" in job["details"]:
             details["cloudElapsedSeconds"] = job["details"]["cloudElapsedSeconds"]

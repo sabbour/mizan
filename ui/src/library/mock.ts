@@ -8,6 +8,7 @@ import type { PlayabilitySaveRequest } from '../workspace/playability'
 
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
 const STAGES: Stage[] = ['inspect', 'download', 'decode', 'detect', 'separate', 'transcribe', 'chords', 'notation', 'finalize']
+const SPLIT_STAGES: Stage[] = ['inspect', 'download', 'decode', 'detect', 'separate', 'finalize']
 
 const entries: Entry[] = [
   {
@@ -56,8 +57,8 @@ recount()
 
 const BASE = [2.2, 6.2, 0.6, 1.1, 7.7, 7.1, 2.8, 0.9, 0.3]
 const MODEL: Record<string, string> = { separate: 'HT-Demucs 6s', transcribe: 'MuScriptor Small · CPU', chords: 'Beat This! · Chroma templates', detect: 'Stem RMS (priority only)' }
-const stageRows = (upTo: number): QueueJob['stages'] =>
-  STAGES.map((name, i) => ({
+const stageRows = (upTo: number, stages = STAGES): QueueJob['stages'] =>
+  stages.map((name, i) => ({
     name,
     seconds: i < upTo ? BASE[i] : null,
     estimate: BASE[i] * 1.08,
@@ -138,19 +139,20 @@ function advance() {
     return
   }
   running.progress = Math.min(1, running.progress + 0.012)
-  const i = Math.min(STAGES.length - 1, Math.floor(running.progress * STAGES.length))
-  if (running.stage !== STAGES[i] || !running.stageStartedAt) running.stageStartedAt = ago(0)
-  running.stage = STAGES[i]
-  running.stages = stageRows(i)
+  const stages = running.splitOnly ? SPLIT_STAGES : STAGES
+  const i = Math.min(stages.length - 1, Math.floor(running.progress * stages.length))
+  if (running.stage !== stages[i] || !running.stageStartedAt) running.stageStartedAt = ago(0)
+  running.stage = stages[i]
+  running.stages = stageRows(i, stages)
   running.stageProgress = null
   const left = (1 - running.progress) / 0.024
   running.eta = { seconds: left, low: left * 0.85, high: left * 1.3 }
-  running.found = found(i)
+  running.found = running.splitOnly ? i >= 4 ? { stems: clips() } : null : found(i)
   if (i >= 3 && !running.detected) {
     running.detected = { piano: 0.91, drums: 0.34 }
-    running.selectedInstruments = ['piano', 'drums']
+    running.selectedInstruments = running.splitOnly ? [] : ['piano', 'drums']
   }
-  if (i > STAGES.indexOf('transcribe')) {
+  if (!running.splitOnly && i > STAGES.indexOf('transcribe')) {
     running.transcribedInstruments = ['piano', 'drums']
     running.transcriptionQuality = {
       piano: { status: 'usable', confidence: 'medium', eventCount: 120, meanEventConfidence: 0.7,
@@ -164,21 +166,24 @@ function advance() {
   if (running.progress >= 1) {
     running.status = 'done'
     running.stageStartedAt = null
-    running.stages = stageRows(STAGES.length)
+    running.stages = stageRows(stages.length, stages)
     running.eta = null
     running.stageProgress = null
-    running.found = found(STAGES.length)
+    running.found = running.splitOnly ? { stems: clips() } : found(STAGES.length)
     const existing = entries.find((entry) => entry.id === running.songId)
     if (existing) {
       existing.outdated = false
-      existing.transcriptionModel = running.transcriptionModel ?? 'muscriptor-small'
+      existing.transcriptionModel = running.transcriptionModel ?? null
+      existing.splitOnly = !!running.splitOnly
+      existing.parts = running.splitOnly ? ['Separated audio'] : ['Piano']
       existing.separationMethod = 'htdemucs-6s-onnx'
+      scores.delete(existing.id)
     } else {
       const id = `s${seq++}`
       running.songId = id
       entries.unshift({
-        id, title: running.title ?? 'Untitled', artist: null, thumbnail: running.thumbnail, source: 'youtube', parts: ['Piano'], recording: true,
-        duration: 250, createdAt: ago(0), practicedAt: null, outdated: false, transcriptionModel: running.transcriptionModel ?? 'muscriptor-small', separationMethod: 'htdemucs-6s-onnx', position: null, folders: [],
+        id, title: running.title ?? 'Untitled', artist: null, thumbnail: running.thumbnail, source: 'youtube', parts: running.splitOnly ? ['Separated audio'] : ['Piano'], recording: true,
+        duration: 250, createdAt: ago(0), practicedAt: null, outdated: false, transcriptionModel: running.transcriptionModel ?? null, splitOnly: !!running.splitOnly, separationMethod: 'htdemucs-6s-onnx', position: null, folders: [],
       })
     }
     jobs.forEach((j) => j.status === 'queued' && j.order--)
@@ -218,6 +223,16 @@ const score = (entry: Entry) => {
   if (!scores.has(entry.id)) {
     const song = buildSong()
     song.title = entry.title
+    if (entry.splitOnly) {
+      song.splitOnly = true
+      song.tracks = []
+      song.piano = []
+      song.drums = []
+      song.vocals = []
+      song.chords = []
+      scores.set(entry.id, song)
+      return song
+    }
     song.tracks = song.tracks.filter((track) => track.group === 'creative' || entry.parts.includes(track.name))
     if (!song.tracks.some((track) => track.group !== 'creative' && track.instrument === 'piano')) song.piano = []
     if (!song.tracks.some((track) => track.group !== 'creative' && track.instrument === 'drums')) song.drums = []
@@ -586,12 +601,12 @@ export const mockHost = {
     const needle = foldSearchText(query.trim())
     return ok({ results: results.filter((item) => foldSearchText(`${item.title} ${item.artist}`).includes(needle)) })
   },
-  async add_link(url: string) {
+  async add_link(url: string, splitOnly = false) {
     const id = /(?:youtu\.be\/|v=|shorts\/)([\w-]{11})/.exec(url)?.[1]
     if (!id) return fail('invalid_url', "That isn't a YouTube video link.", 'Copy the link from the video page, like youtube.com/watch?v=…')
     if (/private/i.test(url)) return fail('video_private', 'This video is private.', 'Only public or unlisted videos can be transcribed.')
     url = `https://www.youtube.com/watch?v=${id}`
-    const active = () => jobs.find((job) => job.url === url && job.kind === 'transcribe' && (job.status === 'queued' || job.status === 'running'))
+    const active = () => jobs.find((job) => job.url === url && job.kind === 'transcribe' && !!job.splitOnly === splitOnly && (job.status === 'queued' || job.status === 'running'))
     const existing = active()
     if (existing) return ok({ job: existing })
     const title = await fetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(url)}`)
@@ -600,7 +615,7 @@ export const mockHost = {
       .catch(() => null)
     const pending = active()
     if (pending) return ok({ job: pending })
-    const j = job({ url, title: title ?? `YouTube video ${id}`, thumbnail: `https://i.ytimg.com/vi/${id}/mqdefault.jpg`, transcriptionModel: mockModel, order: visible().filter((q) => q.status !== 'done').length })
+    const j = job({ url, title: title ?? `YouTube video ${id}`, thumbnail: `https://i.ytimg.com/vi/${id}/mqdefault.jpg`, transcriptionModel: splitOnly ? null : mockModel, splitOnly, stages: stageRows(0, splitOnly ? SPLIT_STAGES : STAGES), order: visible().filter((q) => q.status !== 'done').length })
     jobs.push(j)
     return ok({ job: j })
   },
@@ -716,7 +731,7 @@ export const mockHost = {
   retry_job(id: string) {
     const j = find(id)
     if (j) Object.assign(j, { status: 'queued', progress: 0, stage: 'inspect', startedAt: null, stageStartedAt: null,
-      errorCode: null, errorMessage: null, fix: null, stages: stageRows(0) })
+      errorCode: null, errorMessage: null, fix: null, stages: stageRows(0, j.splitOnly ? SPLIT_STAGES : STAGES) })
     return ok({ job: j })
   },
   move_job(id: string, order: number) {
@@ -873,12 +888,12 @@ export const mockHost = {
     recount()
     return ok({})
   },
-  reprocess_song(id: string) {
+  reprocess_song(id: string, splitOnly = false) {
     const e = entries.find((x) => x.id === id)
     if (!e || e.source !== 'youtube') return fail('invalid_reprocess', 'Only YouTube transcriptions can be reprocessed.')
-    const active = jobs.find((j) => j.songId === id && (j.status === 'queued' || j.status === 'running'))
+    const active = jobs.find((j) => j.songId === id && !!j.splitOnly === splitOnly && (j.status === 'queued' || j.status === 'running'))
     if (active) return ok({ job: active })
-    const j = job({ url: 'https://www.youtube.com/watch?v=reprocess00', title: e.title, songId: id, transcriptionModel: mockModel, order: 99 })
+    const j = job({ url: 'https://www.youtube.com/watch?v=reprocess00', title: e.title, songId: id, transcriptionModel: splitOnly ? null : mockModel, splitOnly, stages: stageRows(0, splitOnly ? SPLIT_STAGES : STAGES), order: 99 })
     jobs.push(j)
     return ok({ job: j })
   },

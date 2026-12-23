@@ -103,6 +103,51 @@ def test_only_muscriptor_transcribes_and_persists_result(monkeypatch):
         runner.close()
 
 
+def test_split_only_saves_audio_without_transcription_resources_or_outputs(monkeypatch):
+    from mizan import cloud
+    from mizan.engine import muscriptor
+    fake_ingestion(monkeypatch)
+    fake_models(monkeypatch)
+    for name in ("prepare_model", "check_model_resources", "transcribe_official"):
+        monkeypatch.setattr(muscriptor, name, lambda *args, **kwargs: pytest.fail(f"{name} must not run"))
+    monkeypatch.setattr(cloud, "selected", lambda: pytest.fail("Split-only must not select cloud"))
+    monkeypatch.setattr(pipeline, "analyze_harmony", lambda *args, **kwargs: pytest.fail("Harmony must not run"))
+    for name in ("export_midi", "export_musicxml"):
+        monkeypatch.setattr(pipeline, name, lambda *args, **kwargs: pytest.fail(f"{name} must not run"))
+    runner = JobRunner(JobStore())
+    api = Api(runner)
+    try:
+        queued = api.add_link(URL, True)["job"]
+        assert queued["splitOnly"] and queued["transcriptionModel"] is None
+        assert queued["processingMode"] == "local"
+        done = wait_for(runner.store, queued["id"], "done")
+        assert done["details"]["splitOnly"]
+        assert done["details"]["selectedInstruments"] == []
+        assert done["details"]["transcribedInstruments"] == []
+        assert done["details"]["transcriptionQuality"] == {}
+        assert not {"transcribe", "chords", "notation"} & done["details"]["diagnostics"].keys()
+        assert {"inspect", "download", "decode", "detect", "separate", "finalize"} == set(done["details"]["diagnostics"])
+        assert not {"midi", "musicxml"} & done["details"]["artifacts"].keys()
+        assert {"mix", "original", "piano", "drums"} <= done["details"]["artifacts"].keys()
+        assert all(Path(path).is_file() for path in done["details"]["artifacts"].values())
+        song = api.open_result(queued["id"])["song"]
+        assert song["splitOnly"] and not song["tracks"] and not song["piano"] and not song["drums"]
+        assert not song["chords"] and not song["sections"] and not song["key"]
+        assert not song["timing"]["times"] and not song["timing"]["downbeats"]
+        assert song["timing"]["confidence"] == 0
+        assert set(song["modelVersions"]) == {"pipeline", "separation"}
+        assert any("no notes, chords, or detected tempo" in warning for warning in song["warnings"])
+        assert api.get_job(queued["id"])["job"]["found"].get("tempo") is None
+        assert set(api.get_job(queued["id"])["job"]["found"]["stems"]) == {"mix", "piano", "drums"}
+        entry = api.open_song(done["song_id"])
+        assert entry["entry"]["splitOnly"] and entry["entry"]["transcriptionModel"] is None
+        assert entry["entry"]["parts"] == ["Separated audio"]
+        assert {stem["id"] for stem in entry["stems"]} == {"mix", "piano", "drums"}
+        assert api.add_link(URL, True)["job"]["id"] != queued["id"]  # auto jobs are not reused after completion
+    finally:
+        runner.close()
+
+
 def test_real_job_preview_is_available_during_transcription_and_after_save(monkeypatch):
     fake_ingestion(monkeypatch)
     fake_models(monkeypatch)

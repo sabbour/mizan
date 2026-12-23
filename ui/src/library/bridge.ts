@@ -198,6 +198,7 @@ export type Entry = {
   folders: string[]
   outdated: boolean
   transcriptionModel: TranscriptionModel | null
+  splitOnly?: boolean
   separationMethod: string | null
   sourceUrl?: string | null
   license?: string | null
@@ -277,7 +278,8 @@ export type QueueJob = {
   decodingErrors?: DecodingErrors | null
   detected: { piano: number; drums: number; vocals?: number } | null
   instrument?: 'auto' | 'piano' | 'drums'
-  transcriptionModel?: TranscriptionModel
+  transcriptionModel?: TranscriptionModel | null
+  splitOnly?: boolean
   selectedInstruments?: ('piano' | 'drums' | 'vocals')[] | null
   transcribedInstruments?: string[] | null
   transcriptionQuality?: Partial<Record<'piano' | 'drums' | 'vocals', {
@@ -526,7 +528,7 @@ export const host = {
     (liveMidiPreview ? searchLiveMidi(query, 'freemidi') : call<{ results: MidiSearchResult[] }>('search_midi_freemidi', query)).then((r) => r.results),
   importMidiResult: (resultId: string, allowUnknownLicense = false) =>
     call<{ entry: Entry }>('import_midi_result', resultId, allowUnknownLicense).then((r) => r.entry),
-  addLink: (url: string) => call<{ job: QueueJob }>('add_link', url).then((r) => r.job),
+  addLink: (url: string, splitOnly = false) => call<{ job: QueueJob }>('add_link', url, splitOnly).then((r) => r.job),
   importFile: (name: string, dataBase64: string) => call<{ entry: Entry }>('import_file', name, dataBase64).then((r) => r.entry),
   library: () => call<{ entries: Entry[] }>('list_library').then((r) => r.entries),
   folders: () => call<{ folders: Folder[] }>('list_folders').then((r) => r.folders),
@@ -552,7 +554,7 @@ export const host = {
     call<Opened>('delete_score_track', songId, trackId),
   changeScoreTrackInstrument: (songId: string, trackId: string, gmProgram: number) =>
     call<Opened>('change_score_track_instrument', songId, trackId, gmProgram),
-  reprocess: (id: string) => call<{ job: QueueJob }>('reprocess_song', id).then((r) => r.job),
+  reprocess: (id: string, splitOnly = false) => call<{ job: QueueJob }>('reprocess_song', id, splitOnly).then((r) => r.job),
   linkRecording: (id: string, url: string) => call<{ job: QueueJob }>('link_recording', id, url).then((r) => r.job),
   setTiming: (id: string, timing: { offset: number; tempoScale: number }) =>
     call<{ entry: Entry }>('set_timing', id, timing).then((r) => r.entry),

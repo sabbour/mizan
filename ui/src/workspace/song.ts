@@ -134,6 +134,7 @@ export type BarMeter = {
 
 export type Song = {
   title: string
+  splitOnly?: boolean
   tracks: Track[]
   source: string
   bpm: number

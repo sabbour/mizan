@@ -205,6 +205,7 @@
 }
 
 .intake-row,
+.intake-split,
 .intake-help {
   max-width: 1056px;
   margin-inline: auto;
@@ -268,6 +269,19 @@
   color: var(--ink-3);
   background: var(--chrome);
   white-space: nowrap;
+}
+
+.intake-split {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 10px;
+  color: var(--ink-2);
+  font-size: 13.5px;
+}
+
+.intake-split input {
+  accent-color: var(--accent);
 }
 
 .intake-help p {
@@ -335,6 +349,7 @@
 
 @media (min-width: 1100px) {
   .lib:not(.lib-empty) .intake-row,
+  .lib:not(.lib-empty) .intake-split,
   .lib:not(.lib-empty) .intake-help {
     max-width: none;
   }

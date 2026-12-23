@@ -124,6 +124,44 @@ def test_reprocess_api_reuses_exact_audio_and_deduplicates(saved_recording, monk
         runner.close()
 
 
+def test_split_reprocess_reuses_audio_and_six_stems_without_transcription(saved_recording, monkeypatch):
+    from mizan.engine import muscriptor
+    entry, original = saved_recording
+    audio = read_audio(original)
+    artifacts = dict(entry["artifacts"])
+    for name in SOURCES:
+        stem = original.with_name(f"{name}.wav")
+        wavfile.write(stem, audio.rate, audio.samples)
+        artifacts[name] = str(stem)
+    analysis = original.with_name("analysis.json")
+    prior = json.loads(analysis.read_text(encoding="utf-8"))
+    prior.update(diagnostics={"separate": {"method": "htdemucs-6s-onnx"}},
+                 modelVersions={"separation": HTDEMUCS_6S["version"]})
+    analysis.write_text(json.dumps(prior), encoding="utf-8")
+    LibraryStore().upsert_job({"song_id": entry["id"], "url": URL,
+                               "details": {"artifacts": artifacts}}, "v4")
+    forbidden = forbid_ingestion(monkeypatch)
+    monkeypatch.setattr(pipeline, "_demucs", Mock(side_effect=AssertionError("Saved stems must be reused")))
+    monkeypatch.setattr(muscriptor, "transcribe_official", Mock(side_effect=AssertionError("Transcription must not run")))
+    monkeypatch.setattr(muscriptor, "check_model_resources", Mock(side_effect=AssertionError("Model must not be checked")))
+    runner = JobRunner(JobStore())
+    try:
+        api = Api(runner)
+        queued = api.reprocess_song(entry["id"], True)["job"]
+        assert queued["splitOnly"] and queued["transcriptionModel"] is None
+        done = wait_for(runner.store, queued["id"], "done")
+        assert done["song_id"] == entry["id"]
+        assert done["details"]["diagnostics"]["separate"]["reused"] is True
+        assert not {"transcribe", "chords", "notation"} & done["details"]["diagnostics"].keys()
+        assert not {"midi", "musicxml"} & done["details"]["artifacts"].keys()
+        assert Path(done["details"]["artifacts"]["original"]).read_bytes() == original.read_bytes()
+        assert runner.library.get(entry["id"])["parts"] == ["Separated audio"]
+        assert api.list_library()["entries"][0]["splitOnly"] is True
+        assert original.exists() and all(call.call_count == 0 for call in forbidden.values())
+    finally:
+        runner.close()
+
+
 @pytest.mark.parametrize("damage", [None, "missing", "wrong_length", "wrong_model"])
 def test_reprocess_reuses_only_matching_six_stems(saved_recording, monkeypatch, damage):
     entry, original = saved_recording

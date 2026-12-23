@@ -10,7 +10,8 @@ Start with a YouTube link, import a MIDI or MusicXML file, or work through
 the built-in lessons without transcribing anything.
 
 - **Transcription and audio separation.** Turn a recording into draft
-  instrument parts and separate audio tracks.
+  instrument parts and separate audio tracks. Select **Split audio only (no transcription)**
+  to save the original and separated audio without notes or chords. This option runs locally.
 - **Local or cloud processing.** Run transcription on your machine, or use a
   GPU worker in your own Azure, Google Cloud, or Amazon Web Services account.
   Local processing is the default.

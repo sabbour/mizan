@@ -189,7 +189,7 @@ export default function App() {
     setReprocessing(true)
     setAnalysisError(null)
     try {
-      const job = await host.reprocess(opened.entry.id)
+      const job = await host.reprocess(opened.entry.id, opened.entry.splitOnly)
       await queue.refresh()
       setView((current) => (current.kind === 'song' || current.kind === 'job') && current.opened === opened
         ? { kind: 'job', id: job.id, opened } : current)
@@ -258,7 +258,7 @@ export default function App() {
           stems={opened.stems}
           // Opening a song starts it from the top; its saved loop, speed and mixer come with it.
           start={opened.entry.position && { ...opened.entry.position, bar: 1 }}
-          note={`${NOTE[opened.entry.source]}${opened.entry.recording ? '' : ' · synth playback'}`}
+          note={opened.entry.splitOnly ? 'Separated audio · no transcription' : `${NOTE[opened.entry.source]}${opened.entry.recording ? '' : ' · synth playback'}`}
           onPosition={(p) => void host.savePosition(opened.entry.id, p)}
           onDeleteTrack={async (trackId) => {
             const updated = await host.deleteScoreTrack(opened.entry.id, trackId)

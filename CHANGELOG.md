@@ -1,5 +1,11 @@
 # mizan
 
+## 0.3.14
+
+### Patch Changes
+
+- Add split-only processing for YouTube links and reanalysis. Save the original and separated audio without transcription or cloud processing.
+
 ## 0.3.13
 
 ### Patch Changes

@@ -1,9 +1,9 @@
 import type { Entry, Position, QueueJob, Stage } from './bridge'
 
 export function smallerCpuRetryModel(job: Pick<QueueJob, 'kind' | 'status' | 'processingMode'
-  | 'errorCode' | 'errorMessage' | 'transcriptionModel'>): QueueJob['transcriptionModel'] | null {
+  | 'errorCode' | 'errorMessage' | 'transcriptionModel' | 'splitOnly'>): QueueJob['transcriptionModel'] | null {
   if (job.kind !== 'transcribe' || job.status !== 'failed' || job.processingMode === 'cloud'
-    || job.errorCode !== 'model_failed' || !job.transcriptionModel
+    || job.splitOnly || job.errorCode !== 'model_failed' || !job.transcriptionModel
     || job.transcriptionModel === 'muscriptor-small'
     || !/exceeded its bounded run time/i.test(job.errorMessage ?? '')) return null
   return 'muscriptor-small'
@@ -102,6 +102,7 @@ export const jobTitle = (j: QueueJob) => j.title ?? j.url.replace(/^https?:\/\/(
 
 export function jobExecutionLabel(job: QueueJob): string {
   if (job.kind === 'align') return 'Local · Recording alignment'
+  if (job.splitOnly) return 'Local · Split only'
   const size = job.transcriptionModel?.replace('muscriptor-', '')
   return `${job.processingMode === 'cloud' ? 'Cloud' : 'Local'}${size ? ` · MuScriptor ${size[0].toUpperCase()}${size.slice(1)}` : ''}`
 }
@@ -127,7 +128,7 @@ export function jobStagePercent(job: QueueJob): number | null {
 
 export function jobStageLabel(job: QueueJob): string {
   return job.status !== 'queued' && job.status !== 'done' && job.stageMessage
-    ? job.stageMessage : STAGE_LABEL[job.stage]
+    ? job.stageMessage : job.splitOnly && job.stage === 'detect' ? 'Separating audio' : STAGE_LABEL[job.stage]
 }
 
 export type JobStageState = 'now' | 'done' | 'failed' | 'cancelled' | 'not-run' | 'queued' | 'todo'
@@ -161,6 +162,7 @@ export function decodingErrorHeadline(count: number | null | undefined): string 
 }
 
 export function instrumentStatus(job: QueueJob, instrument: 'piano' | 'drums' | 'vocals'): string {
+  if (job.splitOnly) return 'not requested; split only'
   const result = job.transcriptionQuality?.[instrument]
   if (result) {
     if (result.scoreWithheld) return 'score withheld; insufficient instrument evidence'

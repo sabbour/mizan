@@ -67,7 +67,9 @@ def public_job(job: Job) -> dict[str, Any]:
     provider = details.get("cloudProvider")
     result = {
         "id": job["id"], "videoId": job["video_id"], "url": job["url"],
-        "instrument": job["instrument"], "transcriptionModel": job.get("transcription_model", "muscriptor-small"),
+        "instrument": job["instrument"],
+        "transcriptionModel": None if details.get("splitOnly") else job.get("transcription_model", "muscriptor-small"),
+        **({"splitOnly": True} if details.get("splitOnly") else {}),
         "stage": job["stage"], "status": job["status"],
         "progress": job["progress"], "errorCode": job["error_code"],
         **({"cloudProvider": provider,
@@ -87,7 +89,8 @@ def public_job(job: Job) -> dict[str, Any]:
 def _stage_details(job: Job) -> list[dict]:
     diagnostics = (job.get("details") or {}).get("diagnostics", {})
     names = ("inspect", "download", "decode", "align", "finalize") \
-        if job["kind"] == "align" else tuple(name for name in ALL_STAGES if name != "align")
+        if job["kind"] == "align" else (("inspect", "download", "decode", "detect", "separate", "finalize")
+        if (job.get("details") or {}).get("splitOnly") else tuple(name for name in ALL_STAGES if name != "align"))
     result = []
     for name in names:
         detail = diagnostics.get(name, {})
@@ -107,7 +110,8 @@ def _stage_details(job: Job) -> list[dict]:
 
 def queue_job(job: Job, order: int | None = None) -> dict[str, Any]:
     names = ("inspect", "download", "decode", "align", "finalize") \
-        if job["kind"] == "align" else tuple(name for name in ALL_STAGES if name != "align")
+        if job["kind"] == "align" else (("inspect", "download", "decode", "detect", "separate", "finalize")
+        if (job.get("details") or {}).get("splitOnly") else tuple(name for name in ALL_STAGES if name != "align"))
     stage_index = names.index(job["stage"]) if job["stage"] in names else 0
     overall = 1.0 if job["status"] == "done" else (stage_index + job["progress"]) / len(names)
     details = job.get("details") or {}
@@ -128,7 +132,9 @@ def queue_job(job: Job, order: int | None = None) -> dict[str, Any]:
         "errorMessage": job["error_message"], "fix": FIXES.get(job["error_code"]),
         "warnings": details.get("warnings", []), "detected": details.get("detected"),
         "decodingErrors": details.get("decodingErrors"),
-        "instrument": job["instrument"], "transcriptionModel": job.get("transcription_model", "muscriptor-small"),
+        "instrument": job["instrument"],
+        "transcriptionModel": None if details.get("splitOnly") else job.get("transcription_model", "muscriptor-small"),
+        "splitOnly": details.get("splitOnly") is True,
         "selectedInstruments": details.get("selectedInstruments"),
         "transcribedInstruments": details.get("transcribedInstruments"),
         "transcriptionQuality": details.get("transcriptionQuality"),
@@ -640,9 +646,10 @@ class Api:
                 key = song.get("key")
                 if isinstance(key, dict) and key.get("tonic") and key.get("mode"):
                     found["key"] = f"{key['tonic']} {key['mode']}"
-                tempo = song.get("bpm")
-                if type(tempo) in (int, float) and math.isfinite(tempo) and tempo > 0:
-                    found["tempo"] = tempo
+                if not song.get("splitOnly"):
+                    tempo = song.get("bpm")
+                    if type(tempo) in (int, float) and math.isfinite(tempo) and tempo > 0:
+                        found["tempo"] = tempo
             except (OSError, ValueError) as exc:
                 logger.warning("Could not read job preview facts for %s: %s", job["id"], exc)
                 result["warnings"] = [*result["warnings"],
@@ -662,12 +669,12 @@ class Api:
         result["found"] = found or None
         return result
 
-    def add_link(self, url: str) -> dict[str, Any]:
+    def add_link(self, url: str, split_only: bool = False) -> dict[str, Any]:
         def add():
             video_id = parse_video_id(url)
             canonical = f"https://www.youtube.com/watch?v={video_id}"
             with self._add_link_lock:
-                job = self._runner.add_link(canonical)
+                job = self._runner.add_link(canonical, split_only=split_only)
                 return {"ok": True, "job": self._queue_job(job)}
         return response(add)
 
@@ -815,8 +822,8 @@ class Api:
             return self._open_song(song_id)
         return response(change)
 
-    def reprocess_song(self, song_id: str) -> dict[str, Any]:
-        return response(lambda: {"ok": True, "job": self._queue_job(self._runner.reprocess(song_id))})
+    def reprocess_song(self, song_id: str, split_only: bool = False) -> dict[str, Any]:
+        return response(lambda: {"ok": True, "job": self._queue_job(self._runner.reprocess(song_id, split_only=split_only))})
 
     def link_recording(self, song_id: str, url: str) -> dict[str, Any]:
         def link():

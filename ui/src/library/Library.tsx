@@ -127,6 +127,7 @@ export function Library({ jobs, version, onQueueChange, onOpen, onLesson, course
   const midiOfferReturnFocus = useRef<HTMLElement | null>(null)
   const [pendingLinks, setPendingLinks] = useState<string[]>([])
   const pendingLinkRequests = useRef(new Set<string>())
+  const [splitOnly, setSplitOnly] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('audio')
   const [gettingStartedStep, setGettingStartedStep] = useState<GettingStartedStep | null>(null)
@@ -815,26 +816,27 @@ export function Library({ jobs, version, onQueueChange, onOpen, onLesson, course
     document.elementFromPoint(x, y)?.closest<HTMLElement>('.folder-item')
 
   const addLink = useCallback(
-    async (url: string) => {
+    async (url: string, split = splitOnly) => {
       const submitted = url.trim()
-      if (pendingLinkRequests.current.has(submitted)) return
-      pendingLinkRequests.current.add(submitted)
+      const request = `${split}:${submitted}`
+      if (pendingLinkRequests.current.has(request)) return
+      pendingLinkRequests.current.add(request)
       setPendingLinks([...pendingLinkRequests.current])
       setError(null)
       const enteredLink = field.current?.value.trim() === submitted
       field.current?.focus()
       try {
-        await host.addLink(submitted)
+        await host.addLink(submitted, split)
         if (enteredLink) setQueryValue((current) => current.trim() === submitted ? '' : current)
         onQueueChange()
       } catch (e) {
         setError(problem(e))
       } finally {
-        pendingLinkRequests.current.delete(submitted)
+        pendingLinkRequests.current.delete(request)
         setPendingLinks([...pendingLinkRequests.current])
       }
     },
-    [onQueueChange],
+    [onQueueChange, splitOnly],
   )
 
   const importFiles = useCallback(
@@ -1545,8 +1547,8 @@ export function Library({ jobs, version, onQueueChange, onOpen, onLesson, course
               {query && <button type="button" className="search-clear" aria-label="Clear search" onClick={() => setQuery('')}><X size={14} /></button>}
               <kbd>Ctrl K</kbd>
             </label>
-            <button className="btn btn-primary" type="submit" disabled={busy || pendingLinks.includes(query.trim())}>
-              {pendingLinks.includes(query.trim()) ? 'Queuing…' : isLink ? 'Transcribe' : 'Search'}
+            <button className="btn btn-primary" type="submit" disabled={busy || pendingLinks.includes(`${splitOnly}:${query.trim()}`)}>
+              {pendingLinks.includes(`${splitOnly}:${query.trim()}`) ? 'Queuing…' : isLink ? splitOnly ? 'Split audio' : 'Transcribe' : 'Search'}
             </button>
             <button className="btn" type="button" onClick={() => picker.current?.click()} disabled={busy}>
               <FolderOpen size={16} aria-hidden /> Import file
@@ -1563,6 +1565,10 @@ export function Library({ jobs, version, onQueueChange, onOpen, onLesson, course
               }}
             />
           </form>
+          <label className="intake-split">
+            <input type="checkbox" checked={splitOnly} aria-describedby="intake-help" onChange={(event) => setSplitOnly(event.target.checked)} />
+            Split audio only (no transcription)
+          </label>
           <div id="intake-help" className="intake-help" aria-live="polite">
             {error ? (
               <p className="intake-error" role="alert">
@@ -1571,7 +1577,7 @@ export function Library({ jobs, version, onQueueChange, onOpen, onLesson, course
             ) : pendingLinks.length ? (
               <p role="status">Adding {pendingLinks.length === 1 ? 'recording' : 'recordings'} to the queue…</p>
             ) : (
-              <p>MuScriptor makes draft notes for instruments it can identify in a recording. MIDI files ask before import; MusicXML imports directly. You can also drop files or links anywhere.</p>
+              <p>{splitOnly ? 'Save the original audio and separated tracks without notes or chords. Split-only processing runs locally.' : 'MuScriptor makes draft notes for instruments it can identify in a recording. MIDI files ask before import; MusicXML imports directly. You can also drop files or links anywhere.'}</p>
             )}
           </div>
         </section>
@@ -1599,7 +1605,7 @@ export function Library({ jobs, version, onQueueChange, onOpen, onLesson, course
 
         <div role="tabpanel" id="lib-panel-discover" aria-labelledby="lib-tab-discover" hidden={tab !== 'discover'}>
           {tab === 'discover' && !query.trim() && !selectedJob && <PopularMusic jobs={jobs} busy={busy}
-            pendingLinks={pendingLinks} onTranscribe={addLink} onSignInYoutube={signInToYoutube}
+            pendingLinks={pendingLinks} splitOnly={splitOnly} onTranscribe={addLink} onSignInYoutube={signInToYoutube}
             youtubeAuthBusy={youtubeAuthBusy} />}
         </div>
 
@@ -1656,6 +1662,7 @@ export function Library({ jobs, version, onQueueChange, onOpen, onLesson, course
                       onOpen={() => onOpen(entry)}
                       onChanged={reload}
                       onQueued={onQueueChange}
+                      splitOnly={splitOnly}
                       updating={activeAnalysis(jobs, entry.id)}
                       onDetails={onDetails}
                     />
@@ -1663,7 +1670,7 @@ export function Library({ jobs, version, onQueueChange, onOpen, onLesson, course
                 </ol>
               )}
               <YouTubeSearch query={searchQuery.trim()} jobs={jobs} busy={busy} pendingLinks={pendingLinks}
-                processingMode={cloud?.mode} transcriptionModel={model ?? undefined} onAdd={addLink} />
+                processingMode={cloud?.mode} transcriptionModel={model ?? undefined} splitOnly={splitOnly} onAdd={addLink} />
               <MidiSearch query={searchQuery.trim()} onImport={(result) => {
                 setMidiOfferError(null)
                 setMidiOffers((current) => [...current, { name: result.title, result }])
@@ -1823,10 +1830,11 @@ function mergeVideoResults(youtube: YouTubeResult[], music: YouTubeResult[]): Un
   return [...merged.values()]
 }
 
-function PopularMusic({ jobs, busy, pendingLinks, onTranscribe, onSignInYoutube, youtubeAuthBusy }: {
+function PopularMusic({ jobs, busy, pendingLinks, splitOnly, onTranscribe, onSignInYoutube, youtubeAuthBusy }: {
   jobs: QueueJob[]
   busy: boolean
   pendingLinks: string[]
+  splitOnly: boolean
   onTranscribe: (url: string) => Promise<void>
   onSignInYoutube: () => Promise<boolean>
   youtubeAuthBusy: boolean
@@ -1993,9 +2001,10 @@ function PopularMusic({ jobs, busy, pendingLinks, onTranscribe, onSignInYoutube,
                   const previewing = activePreview?.sectionId === section.id
                     && activePreview.videoId === row.videoId
                   const queued = jobs.some((job) => job.kind === 'transcribe' && job.url === url
+                    && !!job.splitOnly === splitOnly
                     && (job.status === 'queued' || job.status === 'running'))
-                  const pending = pendingLinks.includes(url)
-                  const transcribeLabel = pending ? 'Queuing' : queued ? 'Queued' : 'Transcribe'
+                  const pending = pendingLinks.includes(`${splitOnly}:${url}`)
+                  const transcribeLabel = pending ? 'Queuing' : queued ? 'Queued' : splitOnly ? 'Split audio' : 'Transcribe'
                   return (
                     <li key={row.videoId} className="popular-music-card" data-previewing={previewing || undefined} tabIndex={0}>
                       <div className={`popular-cover${previewing ? ' popular-cover-playing' : ''}`}>
@@ -2035,7 +2044,7 @@ function PopularMusic({ jobs, busy, pendingLinks, onTranscribe, onSignInYoutube,
                               event.stopPropagation()
                               void onTranscribe(url)
                             }}>
-                            {pending ? 'Queuing…' : queued ? 'Queued' : 'Transcribe'}
+                            {pending ? 'Queuing…' : queued ? 'Queued' : splitOnly ? 'Split audio' : 'Transcribe'}
                           </button>
                         </div>
                       </div>
@@ -2064,13 +2073,14 @@ function PopularMusic({ jobs, busy, pendingLinks, onTranscribe, onSignInYoutube,
   )
 }
 
-function YouTubeSearch({ query, jobs, busy, pendingLinks, processingMode, transcriptionModel, onAdd }: {
+function YouTubeSearch({ query, jobs, busy, pendingLinks, processingMode, transcriptionModel, splitOnly, onAdd }: {
   query: string
   jobs: QueueJob[]
   busy: boolean
   pendingLinks: string[]
   processingMode?: ProcessingMode
   transcriptionModel?: TranscriptionModel
+  splitOnly: boolean
   onAdd: (url: string) => Promise<void>
 }) {
   const youtube = useVideoSearch('youtube', query)
@@ -2086,7 +2096,7 @@ function YouTubeSearch({ query, jobs, busy, pendingLinks, processingMode, transc
   return (
     <section className="youtube-results" aria-labelledby="youtube-title" aria-busy={waiting}>
       <h2 id="youtube-title" className="lib-h2">YouTube <span className="dim num">{results.length || ''}</span></h2>
-      <p className="youtube-help">Choose a recording to transcribe. Audio is only downloaded when you choose Transcribe.</p>
+      <p className="youtube-help">{splitOnly ? 'Choose a recording to split. Audio is only downloaded when you choose Split audio.' : 'Choose a recording to transcribe. Audio is only downloaded when you choose Transcribe.'}</p>
       <ul className="provider-status-list" aria-label="Video search sources">
         {providers.map(({ id, label, result }) => (
           <li key={id} role={result.error ? 'alert' : 'status'}>
@@ -2110,10 +2120,11 @@ function YouTubeSearch({ query, jobs, busy, pendingLinks, processingMode, transc
       ) : (
         <ol className="youtube-list">
           {results.map((video) => {
-            const pending = pendingLinks.includes(video.url)
+            const pending = pendingLinks.includes(`${splitOnly}:${video.url}`)
             const queued = jobs.some((job) => job.kind === 'transcribe' && job.url === video.url
-              && (!processingMode || (job.processingMode ?? 'local') === processingMode)
-              && (!transcriptionModel || job.transcriptionModel === transcriptionModel)
+              && !!job.splitOnly === splitOnly
+              && (splitOnly || !processingMode || (job.processingMode ?? 'local') === processingMode)
+              && (splitOnly || !transcriptionModel || job.transcriptionModel === transcriptionModel)
               && (job.status === 'queued' || job.status === 'running'))
             return (
               <li key={video.id} className="youtube-result">
@@ -2129,8 +2140,8 @@ function YouTubeSearch({ query, jobs, busy, pendingLinks, processingMode, transc
                     ))}
                   </p>
                 </div>
-                <button className="btn" disabled={busy || queued || pending} aria-label={`${pending ? 'Queuing' : queued ? 'Queued' : 'Transcribe'} ${video.title}`} onClick={() => void onAdd(video.url)}>
-                  {pending ? 'Queuing…' : queued ? 'Queued' : 'Transcribe'}
+                <button className="btn" disabled={busy || queued || pending} aria-label={`${pending ? 'Queuing' : queued ? 'Queued' : splitOnly ? 'Split audio' : 'Transcribe'} ${video.title}`} onClick={() => void onAdd(video.url)}>
+                  {pending ? 'Queuing…' : queued ? 'Queued' : splitOnly ? 'Split audio' : 'Transcribe'}
                 </button>
               </li>
             )
@@ -2579,7 +2590,7 @@ function Queue({ jobs, selected, onChange, onDetails, onOpen, onSignInYoutube, y
   return (
     <section className="queue" aria-labelledby="queue-title">
       <h2 id="queue-title" className="lib-h2">
-        {jobs.some((j) => j.status === 'running' || j.status === 'queued') ? 'Transcribing' : 'Needs attention'} <span className="dim num">{jobs.filter((j) => j.status === 'running' || j.status === 'queued').length || ''}</span>
+        {jobs.some((j) => j.status === 'running' || j.status === 'queued') ? jobs.some((j) => j.splitOnly && (j.status === 'running' || j.status === 'queued')) ? 'Processing' : 'Transcribing' : 'Needs attention'} <span className="dim num">{jobs.filter((j) => j.status === 'running' || j.status === 'queued').length || ''}</span>
         {running && <span className="queue-usage" aria-label={`Mizan CPU ${usage?.cpu == null ? 'measuring or unavailable' : `${usage.cpu}%`}; RAM ${usage?.ramBytes == null ? 'measuring or unavailable' : `${Math.round(usage.ramBytes / 1048576)} mebibytes`}; GPU and NPU usage unavailable`} title="CPU across all logical processors; RAM is the combined resident working set of the Mizan host and its transcription subprocesses (shared pages may count twice). GPU and NPU utilization counters are not available.">
           CPU {usage?.cpu == null ? '—' : `${usage.cpu}%`} · RAM {usage?.ramBytes == null ? '—' : usage.ramBytes >= 1073741824 ? `${(usage.ramBytes / 1073741824).toFixed(1)} GiB` : `${Math.round(usage.ramBytes / 1048576)} MiB`} · GPU n/a · NPU n/a
         </span>}
@@ -2687,6 +2698,7 @@ function SongRow({
   onOpen,
   onChanged,
   onQueued,
+  splitOnly,
   updating,
   onDetails,
 }: {
@@ -2696,6 +2708,7 @@ function SongRow({
   onOpen: () => void
   onChanged: () => void
   onQueued: () => void
+  splitOnly: boolean
   updating?: QueueJob
   onDetails: (job: QueueJob) => void
 }) {
@@ -2755,10 +2768,10 @@ function SongRow({
           </span>
           <span className="song-meta" title={e.source === 'youtube' ? 'The saved analysis, not the model currently selected in settings' : undefined}>
             {imported ? `${e.source === 'midi' ? 'MIDI' : 'MusicXML'} import${e.provider ? ` · ${e.provider}` : ''}${e.license ? ` · ${e.license}` : ''}${e.attribution ? ` · Credit: ${e.attribution}` : ''}` :
-              `Notes: ${modelChoices.find((choice) => choice.id === e.transcriptionModel)?.label ?? 'Model not recorded'}${e.separationMethod ? ` · Stems: ${e.separationMethod === 'htdemucs-6s-onnx' ? 'HT-Demucs' : e.separationMethod}` : ''}`}
+              `${e.splitOnly ? 'Split only · no notes or chords' : `Notes: ${modelChoices.find((choice) => choice.id === e.transcriptionModel)?.label ?? 'Model not recorded'}`}${e.separationMethod ? ` · Stems: ${e.separationMethod === 'htdemucs-6s-onnx' ? 'HT-Demucs' : e.separationMethod}` : ''}`}
           </span>
           {(updating || (e.outdated && !imported)) && <span className="song-analysis" role="status">
-            {updating ? analysisProgress(updating) : 'Older analysis · redo with the selected model'}
+            {updating ? analysisProgress(updating) : e.splitOnly ? 'Older split · redo analysis' : 'Older analysis · redo with the selected model'}
           </span>}
         </span>
         <span className="song-resume" data-fresh={!e.position || undefined}>
@@ -2794,12 +2807,12 @@ function SongRow({
         ) : (
           <>
             {updating ? <button className="btn btn-quiet" onClick={() => onDetails(updating)}>View progress</button> : !imported && (
-              <button className="btn btn-quiet" disabled={reprocessing} title="Redo analysis with the selected model. Reuse saved audio tracks when possible; keep the current result until the new one is ready." onClick={() => {
+              <button className="btn btn-quiet" disabled={reprocessing} title={splitOnly ? 'Redo the split without transcription. Reuse saved audio tracks when possible.' : 'Redo analysis with the selected model. Reuse saved audio tracks when possible; keep the current result until the new one is ready.'} onClick={() => {
                 setReprocessing(true)
                 setActionError(null)
-                void host.reprocess(e.id).then(onQueued, (reason) => setActionError(problem(reason))).finally(() => setReprocessing(false))
+                void host.reprocess(e.id, splitOnly).then(onQueued, (reason) => setActionError(problem(reason))).finally(() => setReprocessing(false))
               }}>
-                <RotateCcw size={15} aria-hidden /> {reprocessing ? 'Queuing...' : 'Redo analysis'}
+                <RotateCcw size={15} aria-hidden /> {reprocessing ? 'Queuing...' : splitOnly ? 'Redo split' : 'Redo analysis'}
               </button>
             )}
             {imported && !e.recording && !linking && (
